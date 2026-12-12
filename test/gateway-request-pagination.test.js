@@ -8,7 +8,7 @@ const load = source.slice(source.indexOf('async function loadRequests('), source
 
 function harness() {
   const calls = [], scrolls = [], clicks = {};
-  const state = { gatewayMode: 'gateway', periodKey: 'today', requestPage: 1, requestToken: 0,
+  const state = { gatewayMode: 'gateway', periodKey: 'today', requestDay: '', requestPage: 1, requestToken: 0,
     requestCursors: [], requestCursorQuery: null, overview: {} };
   const elements = { requestRefresh: {}, channelFilter: { value: '' }, poolFilter: { value: '' }, modelFilter: { value: '' },
     statusFilter: { value: '' }, streamFilter: { value: '' } };
@@ -49,6 +49,21 @@ test('gateway next/previous pages pin query cutoff and uint64 snapshot with opaq
   await h.load();
   assert.equal(h.calls[2].get('cursor'), null);
   assert.equal(h.calls[2].get('snapshotSeq'), '9007199254740993');
+});
+
+test('an exact Shanghai date is sent to request queries and changing it resets pagination', async () => {
+  const h = harness();
+  h.state.requestDay = '2026-10-26';
+  await h.load();
+  assert.equal(h.calls[0].get('day'), '2026-10-26');
+  assert.equal(h.calls[0].get('period'), null);
+  h.state.requestPage = 2;
+  await h.load();
+  assert.equal(h.calls[1].get('day'), '2026-10-26');
+  h.state.requestDay = '2026-10-27';
+  await h.load();
+  assert.equal(h.calls[2].get('page'), '1');
+  assert.equal(h.calls[2].get('cursor'), null);
 });
 
 test('changing filters or requesting fresh resets the cursor and snapshot', async () => {

@@ -200,6 +200,17 @@ export class ConfigPublisher {
     return caller ? [caller.token_hmac, ...(caller.token_hmac_aliases ?? [])] : [];
   }
 
+  // Compare inside the publisher; never return a model credential to the management UI.
+  channelTokenMatches(channelId, token) {
+    const channel = this.current?.config.channels.find((row) => row.id === String(channelId));
+    const entry = channel && this.current.credentials.entries.find((row) =>
+      row.credential_ref === channel.credential_ref && row.credential_version === channel.credential_version);
+    const key = entry?.secret?.replace(/^sk-/, '');
+    if (!key || key.length <= 8 || typeof token !== 'string') return false;
+    const candidate = token.replace(/^sk-/, '');
+    return candidate === key || candidate === `${key.slice(0, 4)}**********${key.slice(-4)}`;
+  }
+
   serialize(action) {
     const operation = this.pendingWrite.then(action);
     this.pendingWrite = operation.catch(() => {});

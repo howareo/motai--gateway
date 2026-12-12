@@ -52,13 +52,15 @@
     <div id="page-overview" class="page" data-page-panel="overview">
     <section id="starmap" class="starmap-panel section-block" aria-label="路由星图">
       <div class="starmap-head">
-        <div><h2>路由星图</h2><span title="网关核心 → 厂商池 → 渠道；卫星大小为请求量，绿色粒子为成本占比">实时路由拓扑 · 卫星规模对应请求量，粒子流速对应成本占比</span></div>
+        <div><h2>路由星图</h2><span title="网关核心 → 厂商池 → 渠道；卫星大小为请求量，可拖动、悬停和点击查看">路由拓扑 · 卫星规模对应请求量</span></div>
         <ul class="starmap-legend" aria-label="图例">
           <li class="legend-healthy">健康</li><li class="legend-failing">失败</li><li class="legend-unknown">未知</li><li class="legend-disabled">停用</li>
         </ul>
       </div>
       <div id="starmap-stage" class="starmap-stage">
         <canvas id="starmap-canvas" aria-hidden="true"></canvas>
+        <section id="duty-persona" class="duty-persona" role="region" aria-label="星图值班角色" aria-live="polite" hidden></section>
+        <div id="duty-roster" class="duty-roster" role="group" aria-label="切换星图模型家族"></div>
         <div id="starmap-tip" class="starmap-tip" hidden></div>
         <p id="starmap-empty" class="starmap-empty" hidden>暂无渠道数据</p>
       </div>
@@ -142,6 +144,7 @@
           <div id="request-filters" class="filters" role="group" aria-label="请求筛选">
             <div class="sheet-head"><strong>筛选请求</strong><button id="request-filter-done" class="button button-primary" type="button">完成</button></div>
             <div id="request-sheet-periods" class="period-control sheet-periods" role="group" aria-label="统计周期"></div>
+            <label class="request-date-filter" for="request-day-filter">日期<input id="request-day-filter" type="date" aria-label="按日期筛选请求、渠道和模型"></label>
             <select id="channel-filter" aria-label="筛选渠道"><option value="">全部渠道</option></select>
             <select id="pool-filter" aria-label="筛选分组"><option value="">全部分组</option></select>
             <select id="model-filter" aria-label="筛选模型"><option value="">全部模型</option></select>
@@ -156,8 +159,8 @@
       <div id="filter-backdrop" class="sheet-backdrop" hidden></div>
       <div class="table-frame">
         <table class="data-table request-table">
-          <colgroup><col><col><col><col><col><col><col></colgroup>
-          <thead><tr><th>时间</th><th>渠道 / 路径</th><th>模型</th><th>推理强度</th><th>Token 明细 / 错误</th><th>采购真实成本</th><th>延迟</th></tr></thead>
+          <colgroup><col><col><col><col><col><col><col><col></colgroup>
+          <thead><tr><th>时间</th><th>渠道 / 路径</th><th>模型</th><th>协议</th><th class="request-reasoning-heading">推理强度</th><th>Token 明细 / 错误</th><th>采购真实成本</th><th>延迟</th></tr></thead>
           <tbody id="request-body"></tbody>
         </table>
         <div id="request-empty" class="empty-state" hidden>暂无符合条件的请求</div>
@@ -224,8 +227,9 @@
           </div>
           <div class="settings-card">
             <h3>动态效果</h3>
-            <label class="settings-check"><input id="settings-reduce-motion" type="checkbox">减少动态</label>
-            <p class="form-hint">仅对当前页面会话生效，刷新后恢复；系统“减少动态”偏好始终优先。</p>
+            <label class="settings-check"><input id="settings-enable-effects" type="checkbox">开启特效</label>
+            <p class="form-hint">默认轻量显示；开启后恢复星图自转、粒子流、数字滚动等特效。选择保存在当前浏览器，系统“减少动态”偏好始终优先。</p>
+            <p class="form-hint">模型娘为社区同人形象。<a href="/assets/personas/CREDITS.md" target="_blank" rel="noopener">素材作者与使用说明</a></p>
           </div>
         </div>
       </div>
@@ -263,7 +267,7 @@
             <p class="wide form-hint" data-editor-key-mode></p>
             <p class="wide form-hint" data-editor-key-note>旧 Key 不回填，临时 Key 只保留于当前渠道草稿，关闭或切换渠道时清除。</p>
             <div class="wide model-picker-actions"><button type="button" class="button button-secondary" data-editor-confirm-key hidden>确认当前目标沿用已有凭据</button><button type="button" class="button button-tertiary danger" data-editor-clear-key>清除已存凭据</button></div>
-            <label>上游接口<select name="protocol"><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option><option value="messages">Messages</option><option value="gemini_generate_content">Gemini Generate Content</option><option value="count_tokens">Count Tokens</option></select><span class="form-hint">上游实际支持的请求接口，与模型名称和分组无关。</span></label>
+            <label>路由接口<select name="protocol"><option value="auto">自动（按适配器规则）</option><option value="openai_compatible">Chat Completions + Responses（手动指定）</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option><option value="messages">Messages</option><option value="gemini_generate_content">Gemini Generate Content</option><option value="count_tokens">Count Tokens</option></select><span class="form-hint">客户端可用的接口由适配器规则登记，必要时可手动指定。已有模型默认保留原能力，拉取目录不代表上游接口已实测。</span></label>
             <label>路径 / 格式适配器<select name="adapter"><option value="">按入口协议（默认）</option><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic / Claude</option><option value="deepseek">DeepSeek</option><option value="xai">xAI</option><option value="moonshot">Kimi / Moonshot</option><option value="gemini">Gemini 原生</option></select><span class="form-hint">决定路径和格式转换，不代表选择了哪个接口；GLM 等兼容中转可选 OpenAI 兼容。</span></label>
           </div><p class="form-hint" data-editor-protocol-note></p>
           <div class="model-fetch-row"><button type="button" class="button button-secondary button-accent-outline" data-editor-fetch>拉取上游模型</button><span class="form-hint" data-editor-fetch-status role="status" aria-live="polite"></span></div>
@@ -278,6 +282,16 @@
             <p class="form-hint" data-editor-probe-note role="status" aria-live="polite"></p>
             <p class="form-hint">探活会实际请求此模型并可能产生费用，建议选用合适的小模型。此表单不额外发起探活。</p>
             <p class="form-status" data-editor-vendor-note role="status"></p>
+          </fieldset>
+          <fieldset class="settings-group"><legend>模型路由映射</legend>
+            <p class="form-hint">左边是客户端使用的模型名，右边是发给此渠道的上游模型名。未设置时同名转发；新增客户端模型会自动加入已选列表，原有模型保留。</p>
+            <div class="settings-grid">
+              <label>客户端模型名<input name="mappingSource" maxlength="256" autocomplete="off" placeholder="gemini-3.8-flash"></label>
+              <label>上游模型名<input name="mappingTarget" maxlength="256" autocomplete="off" placeholder="as/gemini-3.8-flash"></label>
+            </div>
+            <button type="button" class="button button-secondary" data-editor-add-mapping>添加 / 更新映射</button>
+            <div class="model-capability-list" data-editor-mappings role="list" aria-label="此渠道的模型映射" hidden></div>
+            <p class="form-hint">只修改此渠道，保存后生效，不额外发起检测。“恢复同名”保留客户端模型，但不再改写其名称。</p>
           </fieldset>
         </section>
         <section id="gateway-panel-groups" data-editor-panel="groups" aria-labelledby="gateway-heading-groups">

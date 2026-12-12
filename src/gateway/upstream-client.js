@@ -25,11 +25,12 @@ const failed = (response, { billing = false } = {}) => ({ status: response.state
 // management credentials and adapter requests remain in WalletService; model
 // credentials are resolved exclusively by Go's narrow channel probe endpoints.
 export class GatewayUpstreamClient {
-  constructor({ client, getConfig, baseUrl = '' }) {
+  constructor({ client, getConfig, baseUrl = '', resolveBillingGroup }) {
     if (!client || typeof getConfig !== 'function') throw new TypeError('Gateway client and public configuration provider required');
     this.client = client;
     this.getConfig = getConfig;
     this.baseUrl = baseUrl;
+    this.resolveBillingGroup = resolveBillingGroup;
   }
 
   configured() { return Boolean(this.getConfig()); }
@@ -37,7 +38,7 @@ export class GatewayUpstreamClient {
   async channels() {
     const config = this.getConfig();
     if (!config) return [];
-    return config.channels.map((channel) => ({ id: normalizeChannelId(channel.id), name: channel.name,
+    return config.channels.map((channel) => ({ id: normalizeChannelId(channel.id), gatewayChannelId: normalizeChannelId(channel.id), name: channel.name,
       type: numericType(config, channel), status: channel.enabled ? 1 : 2, base_url: channel.baseUrl,
       models: channel.models.map((model) => model.modelId).join(','), test_model: channel.testModel || '',
       group: channelPoolIds(channel).join(','), pool_id: channel.poolId, poolId: channel.poolId,
@@ -58,7 +59,17 @@ export class GatewayUpstreamClient {
     const response = await this.client.billingProbe(id);
     assertContract('billing_probe_response', response, { mode: 'read' });
     if (response.channel_id !== id) throw Object.assign(new Error('网关渠道响应不匹配'), { code: 'gateway_invalid_response', statusCode: 502 });
-    if (response.state !== 'known') return failed(response, { billing: true });
+    if (response.state !== 'known') {
+      if (response.error_class === 'group_unresolved') {
+        try {
+          const resolved = await this.resolveBillingGroup?.(id);
+          if (resolved) return resolved;
+        } catch {
+          // A failed fallback must preserve the core's original sync failure.
+        }
+      }
+      return failed(response, { billing: true });
+    }
     if (response.multiplier === null || response.source !== 'management_api') return { ...failed(response, { billing: true }), error_class: 'schema_invalid' };
     // upstream_group is optional: an older core omits it, and CostStore then keeps its previous behavior.
     return { status: 'ok', effective_rate_multiplier: response.multiplier, source: response.source, observed_at: response.observed_at,

@@ -19,6 +19,15 @@ test('Shanghai periods share UTC half-open intervals over month and year changes
   assert.equal(resolvePeriod({ nowMs, hours: 720 }).endTimestamp - resolvePeriod({ nowMs, hours: 720 }).startTimestamp, 720 * 3600);
 });
 
+test('exact-day periods use Shanghai midnight and validate calendar dates', () => {
+  const nowMs = Date.parse('2026-10-27T02:30:00Z');
+  const yesterday = resolvePeriod({ day: '2026-10-26', nowMs });
+  assert.equal(yesterday.startTimestamp, Date.parse('2026-10-25T16:00:00Z') / 1000);
+  assert.equal(yesterday.endTimestamp, Date.parse('2026-10-26T16:00:00Z') / 1000);
+  assert.equal(resolvePeriod({ day: '2026-10-27', nowMs }).endTimestamp, Math.floor(nowMs / 1000));
+  assert.throws(() => resolvePeriod({ day: '2026-02-30', nowMs }), { statusCode: 400 });
+});
+
 test('cache hit rate weights only final known valid input and preserves other known usage', () => {
   const partial = usage(100, 80);
   partial.cache_read.completeness = 'partial';

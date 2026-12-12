@@ -1,8 +1,17 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptrace"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/motai/health"
@@ -42,6 +51,7 @@ func TraceMotaiRequest(c *gin.Context, req *http.Request) *http.Request {
 	if !nocharge.Enabled() {
 		return req
 	}
+	traceMotaiOutbound(c, req)
 	trace := &httptrace.ClientTrace{
 		WroteHeaders: func() { c.Set("motai_send_certainty", "partial") },
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
@@ -116,4 +126,164 @@ func observeMotaiHealthError(c *gin.Context, providerError any) {
 	if classification := health.Classify(status, code, kind, message); classification != "" {
 		c.Set("motai_health_error_class", classification)
 	}
+}
+
+const motaiTraceMaxBody = 4 << 20
+const motaiTraceMaxFile = 8 << 20
+
+var motaiTrace = struct {
+	sync.Mutex
+	directory string
+	checked   time.Time
+	modified  time.Time
+	config    struct {
+		Models   []string `json:"models"`
+		Sessions []string `json:"sessions"`
+	}
+}{directory: "/data"}
+
+func traceMotaiOutbound(c *gin.Context, req *http.Request) {
+	if req == nil || req.GetBody == nil || req.URL == nil || c.Request == nil {
+		return
+	}
+	// Read a replay copy, never the live upload stream. Diagnostic failures stay local.
+	motaiTrace.Lock()
+	defer motaiTrace.Unlock()
+	now := time.Now()
+	if now.Sub(motaiTrace.checked) >= 5*time.Second {
+		motaiTrace.checked = now
+		path := filepath.Join(motaiTrace.directory, "outbound-trace.json")
+		info, err := os.Stat(path)
+		if err != nil {
+			motaiTrace.config.Models, motaiTrace.config.Sessions = nil, nil
+			motaiTrace.modified = time.Time{}
+		} else if !info.ModTime().Equal(motaiTrace.modified) {
+			motaiTrace.config.Models, motaiTrace.config.Sessions = nil, nil
+			data, err := os.ReadFile(path)
+			if err == nil && len(data) <= 16<<10 {
+				var config struct {
+					Models   []string `json:"models"`
+					Sessions []string `json:"sessions"`
+				}
+				if json.Unmarshal(data, &config) == nil {
+					motaiTrace.config = config
+				}
+			}
+			motaiTrace.modified = info.ModTime()
+		}
+	}
+	session := c.GetHeader("X-Motai-Session")
+	if session == "" {
+		session = c.GetHeader("Session_id")
+	}
+	matches := func(values []string, value string) bool {
+		for _, item := range values {
+			if item == value && item != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if !matches(motaiTrace.config.Sessions, session) {
+		return
+	}
+	reader, err := req.GetBody()
+	if err != nil {
+		return
+	}
+	defer reader.Close()
+	h := sha256.New()
+	data, err := io.ReadAll(io.LimitReader(io.TeeReader(reader, h), motaiTraceMaxBody+1))
+	if err != nil {
+		return
+	}
+	var payload map[string]any
+	truncated := len(data) > motaiTraceMaxBody
+	if truncated {
+		// A truncated JSON body cannot be safely redacted; keep only its full hash.
+		if _, err = io.Copy(h, reader); err != nil {
+			return
+		}
+	} else if json.Unmarshal(data, &payload) != nil {
+		return
+	}
+	model, _ := payload["model"].(string)
+	requestedModel := c.GetString("original_model")
+	if !matches(motaiTrace.config.Models, model) && !matches(motaiTrace.config.Models, requestedModel) {
+		return
+	}
+	record := map[string]any{
+		"at": now.UTC().Format(time.RFC3339Nano), "stage": "gateway_outbound",
+		"request_id": c.Writer.Header().Get("X-Motai-Request-Id"),
+		"attempt_id": c.Writer.Header().Get("X-Motai-Attempt-Id"),
+		"channel_id": c.GetString("specific_channel_id"), "caller": c.GetString("token_name"),
+		"requested_model": requestedModel, "model": model,
+		"host": req.URL.Host, "path": req.URL.EscapedPath(),
+		"sha256": hex.EncodeToString(h.Sum(nil)), "truncated": truncated,
+		"payload": redactMotaiTrace(payload),
+	}
+	row, err := json.Marshal(record)
+	if err != nil {
+		return
+	}
+	row = append(row, '\n')
+	path := filepath.Join(motaiTrace.directory, "outbound-trace.jsonl")
+	if info, err := os.Stat(path); err == nil && info.Size()+int64(len(row)) > motaiTraceMaxFile {
+		for i := 3; i >= 1; i-- {
+			old := path
+			if i > 1 {
+				old += "." + string(rune('0'+i-1))
+			}
+			next := path + "." + string(rune('0'+i))
+			if err := os.Rename(old, next); err != nil && !os.IsNotExist(err) {
+				log.Print("motai outbound trace rotation failed")
+				return
+			}
+		}
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		log.Print("motai outbound trace open failed")
+		return
+	}
+	defer file.Close()
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(row)
+	}
+	if err != nil {
+		log.Print("motai outbound trace write failed")
+	}
+}
+
+func redactMotaiTrace(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		result := make(map[string]any, len(value))
+		for key, item := range value {
+			lower := strings.ToLower(key)
+			switch lower {
+			case "authorization", "api_key", "apikey", "access_token", "refresh_token", "password", "secret", "headers":
+				result[key] = "[redacted]"
+			case "image_url", "input_image", "video_url", "input_audio", "audio", "file_data", "file_url", "inline_data", "inlinedata":
+				data, _ := json.Marshal(item)
+				sum := sha256.Sum256(data)
+				result[key] = map[string]any{"omitted": "media", "bytes": len(data), "sha256": hex.EncodeToString(sum[:])}
+			default:
+				result[key] = redactMotaiTrace(item)
+			}
+		}
+		return result
+	case []any:
+		result := make([]any, len(value))
+		for i, item := range value {
+			result[i] = redactMotaiTrace(item)
+		}
+		return result
+	case string:
+		if strings.HasPrefix(value, "data:") {
+			sum := sha256.Sum256([]byte(value))
+			return map[string]any{"omitted": "media", "bytes": len(value), "sha256": hex.EncodeToString(sum[:])}
+		}
+	}
+	return value
 }

@@ -73,6 +73,40 @@ func TestMotaiGeminiResponsesLeavesGPTUntouched(t *testing.T) {
 	}
 }
 
+func TestMotaiGeminiResponsesNeonOutputBudget(t *testing.T) {
+	cases := []struct {
+		name, input, want string
+	}{
+		{"neon default", `{"model":"gemini-4-neon","input":"hello"}`, `{"model":"gemini-4-neon","input":"hello","max_output_tokens":131072}`},
+		{"explicit smaller", `{"model":"gemini-4-neon","max_output_tokens":1024}`, `{"model":"gemini-4-neon","max_output_tokens":1024}`},
+		{"explicit previous default", `{"model":"gemini-4-neon","max_output_tokens":32768}`, `{"model":"gemini-4-neon","max_output_tokens":32768}`},
+		{"explicit larger", `{"model":"gemini-4-neon","max_output_tokens":262144}`, `{"model":"gemini-4-neon","max_output_tokens":262144}`},
+		{"explicit null", `{"model":"gemini-4-neon","max_output_tokens":null}`, `{"model":"gemini-4-neon","max_output_tokens":null}`},
+		{"carbon unchanged", `{"model":"gemini-4-carbon"}`, `{"model":"gemini-4-carbon"}`},
+		{"hydrogen unchanged", `{"model":"gemini-4-hydrogen"}`, `{"model":"gemini-4-hydrogen"}`},
+		{"other neon name unchanged", `{"model":"gemini-4-neon-other"}`, `{"model":"gemini-4-neon-other"}`},
+		{"gpt unchanged", `{"model":"gpt-test"}`, `{"model":"gpt-test"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := prepareGeminiResponses([]byte(tc.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var actual, expected any
+			if err := geminiDecode(got, &actual); err != nil {
+				t.Fatal(err)
+			}
+			if err := geminiDecode([]byte(tc.want), &expected); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(actual, expected) {
+				t.Fatalf("output budget scope changed\ngot: %s\nwant: %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMotaiGeminiResponsesNamespaceAndHistory(t *testing.T) {
 	input := []byte(`{"model":"gemini-test","max_output_tokens":9007199254740993,"tools":[{"type":"namespace","name":"probe","tools":[{"type":"function","name":"marker","parameters":{"type":"object","properties":{"tag":{"type":"string"}}}}]},{"type":"web_search"}],"input":[{"type":"function_call","namespace":"probe","name":"marker","call_id":"c1","arguments":"{\"tag\":\"ok\"}"},{"type":"function_call_output","call_id":"c1","output":"done"},{"type":"tool_search_call","arguments":{"query":"marker"}},{"type":"tool_search_output","tools":[{"type":"namespace","name":"probe","tools":[{"type":"function","name":"marker"}]}]}],"tool_choice":{"type":"function","namespace":"probe","name":"marker"}}`)
 	data, state, err := prepareGeminiResponses(input)

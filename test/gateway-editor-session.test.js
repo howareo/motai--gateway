@@ -9,6 +9,46 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 const active = { desiredGen: '9007199254740994', servingGen: '9007199254740994', committedGen: '9007199254740994', activated: true };
 const existing = (api, onSaved) => { const value = config(); return createGatewaySession({ config: value, channel: value.channels[0], api, onSaved }); };
 
+test('model mapping adds a public name, preserves exact upstream ID and capabilities through discovery and reopening', async () => {
+  const cfg = config(), upstream = 'as/gemini-3.8-flash';
+  cfg.models.push({ id: upstream, vendor: 'google' });
+  cfg.channels[0].models.push({ modelId: upstream, upstreamModel: upstream, capabilities: ['chat_completions', 'gemini_generate_content'] });
+  const session = createGatewaySession({ config: cfg, channel: cfg.channels[0], api: async () => ({
+    models: [{ id: upstream, capabilities: ['responses'] }], observedAt: 'now' }) });
+  assert.equal(session.dirty, false);
+  assert.equal(session.mapModel('gemini-3.8-flash', upstream), true);
+  assert.equal(session.dirty, true); assert.match(session.summary, /模型映射/);
+  assert.equal(session.draft.testModel, 'Model/Case', 'mapping never silently switches the probe model');
+  assert.ok(session.draft.selected.includes(upstream), 'original selection remains');
+  await session.discover();
+  const saved = session.command().change.channel;
+  assert.deepEqual(saved.models.find((m) => m.modelId === 'gemini-3.8-flash'), {
+    modelId: 'gemini-3.8-flash', upstreamModel: upstream, vendor: 'google', capabilities: ['chat_completions', 'gemini_generate_content'] });
+  const reopened = createGatewaySession({ config: cfg, channel: { ...cfg.channels[0], ...saved } });
+  assert.deepEqual(reopened.modelMappings, session.modelMappings);
+  assert.equal(reopened.dirty, false);
+  reopened.mapModel('gemini-3.8-flash', 'other/gemini-3.8-flash');
+  assert.equal(reopened.command().change.channel.models.find((m) => m.modelId === 'gemini-3.8-flash').upstreamModel, 'other/gemini-3.8-flash');
+  reopened.mapModel('gemini-3.8-flash', 'gemini-3.8-flash');
+  assert.ok(!reopened.modelMappings.some((m) => m.modelId === 'gemini-3.8-flash'));
+  assert.equal(session.command().change.channel.models.find((m) => m.modelId === 'gemini-3.8-flash').upstreamModel, upstream);
+  assert.equal(cfg.channels[0].models.length, 2, 'draft edits never mutate the source configuration');
+});
+
+test('model mappings reject invalid names and lock with the existing save lifecycle', async () => {
+  const session = existing(async () => active);
+  for (const value of ['', 'two models', 'a,b', 'x'.repeat(257), 'bad\u007fmodel']) {
+    assert.equal(session.mapModel(value, 'Target'), false);
+    assert.equal(session.mapModel('Public', value), false);
+  }
+  assert.equal(session.dirty, false);
+  session.mapModel('Friendly', 'Model/Case');
+  assert.equal(session.command().change.channel.models.at(-1).vendor, 'explicit', 'custom aliases inherit a known upstream vendor');
+  await session.save();
+  assert.equal(session.mapModel('AfterSave', 'Target'), false);
+  assert.ok(!session.draft.selected.includes('AfterSave'));
+});
+
 test('new channel identifies each model vendor automatically without changing the chosen transport', async () => {
   const models = ['gpt-5.6-sol', 'claude-opus-5.5', 'models/gemini-3-pro', 'grok-4.6', 'deepseek-4.1-flash', 'kimi-k2', 'glm-5', 'qwen3', 'mistral-large'];
   const session = createGatewaySession({ config: config(), api: async () => ({

@@ -10,6 +10,7 @@ import { ConfigPublisher } from '../src/gateway/config-publisher.js';
 import { CostStore } from '../src/cost-store.js';
 import { createApp } from '../src/server.js';
 import { validateQuery } from '../src/gateway/schema.js';
+import { PERSONAS } from '../public/personas.js';
 
 const fixture = async (name) => JSON.parse(await readFile(new URL(`../contracts/fixtures/${name}.json`, import.meta.url), 'utf8'));
 const sample = await fixture('attempt-valid');
@@ -58,6 +59,31 @@ async function setup(t, prepare = () => {}) {
   const panel = new GatewayPanel({ control, projection, costStore, now: () => now });
   return { directory, values, client, projection, panel, control, costStore, priceStore, requests };
 }
+
+test('request date returns only models and channels with actual requests in that Shanghai day', async (t) => {
+  const { panel, control } = await setup(t, (value, index) => {
+    if (index === 1) Object.assign(value.intent, { channel_id: 'probe-only', model_canonical: 'probe-model' });
+    if (index === 2) value.intent.channel_id = 'removed';
+  });
+  const current = structuredClone(control.publisher.current);
+  current.config.channels.push({ ...current.config.channels[0], id: 'probe-only', name: 'Probe' });
+  control.publisher.current = current;
+  const expectedChannels = [{ id: config.channels[0].id, name: config.channels[0].name },
+    { id: 'removed', name: '渠道 #removed（已删除）' }];
+  const dayOverview = panel.overview(new URLSearchParams('period=today'));
+  const result = await panel.requests(new URLSearchParams('day=2026-10-26&channel=1022'));
+  assert.deepEqual(dayOverview.requestModels, [sample.intent.model_canonical]);
+  assert.deepEqual(dayOverview.requestChannels, expectedChannels);
+  assert.equal(result.periodStartAt, '2026-10-25T16:00:00.000Z');
+  assert.deepEqual(result.requestModels, [sample.intent.model_canonical]);
+  assert.deepEqual(result.requestChannels, expectedChannels);
+  const pinned = await panel.requests(new URLSearchParams({ day: '2026-10-26', to: '2026-10-26T01:30:00.000Z' }));
+  assert.deepEqual(pinned.requestChannels, expectedChannels.slice(0, 1));
+  assert.equal(pinned.summary.requests, 2);
+  const empty = await panel.requests(new URLSearchParams('day=2026-10-25'));
+  assert.deepEqual(empty.requestChannels, []);
+  assert.deepEqual(empty.requestModels, []);
+});
 
 test('overview preserves one channel card and reports independent pool roles', async (t) => {
   const { panel, control } = await setup(t);
@@ -178,6 +204,7 @@ test('panel detail preserves unknown and partial values and projects only allowe
   assert.equal(row.rawInputTokens, 100);
   assert.equal(row.cacheReadTokens, 40);
   assert.equal(row.outputTokensPerSecond, 25);
+  assert.equal(row.protocol, item.intent.protocol);
   assert.equal(JSON.stringify(row).includes('CANARY'), false);
   item.terminal.usage.output_total = { value: null, availability: 'absent', completeness: 'final', provenance: 'absent' };
   item.terminal.usage.reasoning = { ...item.terminal.usage.output_total };
@@ -227,9 +254,27 @@ test('gateway server serves projection and static modules without reading legacy
   t.after(() => app.close());
   await app.start({ host: '127.0.0.1', port: 0 });
   const origin = `http://127.0.0.1:${app.server.address().port}`;
-  for (const module of ['channel-editor/gateway-session.js', 'channel-editor/gateway-editor.js', 'channel-editor/billing.js', 'caller-editor/editor.js', 'caller-editor/session.js']) {
+  for (const module of ['personas.js', 'channel-editor/gateway-session.js', 'channel-editor/gateway-editor.js', 'channel-editor/billing.js', 'caller-editor/editor.js', 'caller-editor/session.js']) {
     const response = await fetch(`${origin}/${module}`);
     assert.equal(response.status, 200, module);
+  }
+  for (const { id } of PERSONAS) {
+    for (const kind of ['avatar', 'portrait']) {
+      const url = `/assets/personas/${id}-${kind}.webp`;
+      const response = await fetch(`${origin}${url}`);
+      assert.equal(response.status, 200, url);
+      assert.equal(response.headers.get('content-type'), 'image/webp');
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(bytes.toString('ascii', 8, 12), 'WEBP');
+      assert.ok(bytes.length <= (kind === 'avatar' ? 8000 : 50000), url);
+    }
+  }
+  const credits = await fetch(`${origin}/assets/personas/CREDITS.md`);
+  assert.equal(credits.status, 200);
+  assert.match(await credits.text(), /ZipZipPipe/);
+  for (const pathname of ['/assets/personas/missing-avatar.webp', '/assets/personas/catalog.json', '/assets/personas/%252e%252e/%252e%252e/package.json']) {
+    assert.equal((await fetch(`${origin}${pathname}`)).status, 404, pathname);
   }
   const response = await fetch(`${origin}/api/overview?period=today`);
   assert.equal(response.status, 200);
@@ -371,6 +416,13 @@ test('a failed request shows the upstream wording when the core kept it, else th
   const failed = attemptToPanel(values[2], panel.projection);
   assert.equal(failed.errorMessage, '余额不足，请充值后再试');
   assert.equal(failed.errorCode, values[2].terminal.error_class, 'the class stays available');
+  const cancelled = structuredClone(values[2]);
+  Object.assign(cancelled.terminal, { request_outcome: 'cancelled', attempt_outcome: 'client_gone',
+    error_class: 'client_cancelled', upstream_status: 524 });
+  const interrupted = attemptToPanel(cancelled, panel.projection);
+  assert.equal(interrupted.statusCode, 524);
+  assert.equal(interrupted.errorMessage, '余额不足，请充值后再试');
+  assert.equal(interrupted.requestOutcome, 'cancelled');
   assert.equal(attemptToPanel(values[0], panel.projection).errorMessage, null);
   const plain = await setup(t);
   assert.equal(attemptToPanel(plain.values[2], plain.panel.projection).errorMessage, plain.values[2].terminal.error_class);

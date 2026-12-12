@@ -67,23 +67,30 @@ const STATIC_FILES = new Map([
   ['/', 'index.html'],
   ['/index.html', 'index.html'],
   ['/app.js', 'app.js'],
+  ['/personas.js', 'personas.js'],
   ['/styles.css', 'styles.css'],
   ['/motai-mark.svg', 'motai-mark.svg'],
   ['/shared/model-list.js', 'shared/model-list.js'],
   ['/channel-editor/state.js', 'channel-editor/state.js'],
   ['/channel-editor/model-picker.js', 'channel-editor/model-picker.js'],
+  ['/channel-editor/model-test-dialog.js', 'channel-editor/model-test-dialog.js'],
   ['/channel-editor/gateway-session.js', 'channel-editor/gateway-session.js'],
   ['/channel-editor/gateway-editor.js', 'channel-editor/gateway-editor.js'],
   ['/channel-editor/billing.js', 'channel-editor/billing.js'],
   ['/caller-editor/session.js', 'caller-editor/session.js'],
   ['/caller-editor/editor.js', 'caller-editor/editor.js'],
   ['/caller-editor/clipboard.js', 'caller-editor/clipboard.js'],
+  ['/assets/personas/CREDITS.md', 'assets/personas/CREDITS.md'],
+  ...['anthropic', 'openai', 'gemini', 'xai', 'deepseek', 'moonshot', 'zhipu', 'unknown'].flatMap((id) =>
+    ['avatar', 'portrait'].map((kind) => [`/assets/personas/${id}-${kind}.webp`, `assets/personas/${id}-${kind}.webp`])),
 ]);
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
+  '.md': 'text/plain; charset=utf-8',
 };
 
 function json(res, status, payload, headers = {}) {
@@ -289,7 +296,9 @@ export function createApp({
   }
   const automaticUpstreamTasksEnabled = upstreamAutomation === 'enabled';
   const activeClient = gatewayControl ? new GatewayUpstreamClient({ client: gatewayControl.client,
-    getConfig: () => gatewayControl.config(), baseUrl: process.env.MOTAI_GATEWAY_MODEL_URL || '' }) : client || new NewApiClient({
+    getConfig: () => gatewayControl.config(), baseUrl: process.env.MOTAI_GATEWAY_MODEL_URL || '',
+    resolveBillingGroup: (id) => activeWalletService.readNewAPIGroupRatio?.(id,
+      (token) => gatewayControl.publisher?.channelTokenMatches?.(id, token)) }) : client || new NewApiClient({
     baseUrl: process.env.NEW_API_BASE_URL || 'http://localhost:3001',
     adminToken: process.env.NEW_API_ADMIN_TOKEN,
     pricingSyncSecret: process.env.MODEL_PRICING_SYNC_SECRET,
@@ -532,16 +541,23 @@ export function createApp({
     };
   }
 
-  function cachedLogItems(type, period) {
-    return activeLogCacheStore.items(type).filter((log) =>
-      Number(log.created_at) >= period.startTimestamp && Number(log.created_at) <= period.endTimestamp,
-    );
+  function closedDay(period) {
+    return period.key === 'yesterday' || (period.key.startsWith('day-') && period.endTimestamp - period.startTimestamp === 86400);
+  }
+
+  function logsInPeriod(logs, period) {
+    // New API includes the final second; a completed Shanghai day ends before the next midnight.
+    const lastSecond = period.endTimestamp - (closedDay(period) ? 1 : 0);
+    return logs.filter((log) => Number(log.created_at) >= period.startTimestamp && Number(log.created_at) <= lastSecond);
   }
 
   async function syncCachedLogs(type, period) {
     const coveredFrom = activeLogCacheStore.coveredFrom(type);
-    if (coveredFrom === null || coveredFrom > period.startTimestamp) {
-      const endTimestamp = coveredFrom === null
+    const missingStart = coveredFrom === null || coveredFrom > period.startTimestamp;
+    const singleDay = period.key.startsWith('day-') && closedDay(period)
+      && (missingStart || activeLogCacheStore.checkedThrough(type) < period.endTimestamp);
+    if (missingStart || singleDay) {
+      const endTimestamp = singleDay ? period.endTimestamp - 1 : coveredFrom === null
         ? period.endTimestamp
         : coveredFrom - 1;
       if (endTimestamp >= period.startTimestamp) {
@@ -552,6 +568,8 @@ export function createApp({
           pageSize: 100,
         });
         if (response?.truncated) throw Object.assign(new Error('Log sync returned incomplete pages'), { status: 502 });
+        // A historical day can be outside retention or disjoint from the continuous log cache.
+        if (singleDay) return { items: logsInPeriod(items(response), period) };
         await activeLogCacheStore.merge(type, items(response), {
           coveredFrom: period.startTimestamp,
           checkedThrough: endTimestamp,
@@ -571,7 +589,7 @@ export function createApp({
       await activeLogCacheStore.merge(type, items(response), { checkedThrough: period.endTimestamp });
     }
 
-    const records = cachedLogItems(type, period);
+    const records = logsInPeriod(activeLogCacheStore.items(type), period);
     return { items: records, total: records.length };
   }
 
@@ -625,6 +643,7 @@ export function createApp({
             : 'failing';
       return {
         ...channel,
+        probePaused: activeChannelHealthStore.isProbePaused?.(channel.id) ?? false,
         state,
         ...health,
         availabilitySuccesses: health.probeSuccesses,
@@ -697,8 +716,8 @@ export function createApp({
     ]);
     const partial = buildOverview({
       channels,
-      logs,
-      errors,
+      logs: closedDay(period) ? logsInPeriod(items(logs), period) : logs,
+      errors: closedDay(period) ? logsInPeriod(items(errors), period) : errors,
       status,
       hours: period.hours,
       periodKey: period.key,
@@ -728,22 +747,22 @@ export function createApp({
     };
   }
 
-  async function submitGatewayProbe(channel, source, poolId) {
+  async function submitGatewayProbe(channel, source, poolId, modelId) {
     const configured = gatewayControl.config().channels.find((row) => row.id === String(channel.id));
     if (!configured) throw Object.assign(new Error('渠道已移除，请刷新后检测'), { statusCode: 404, code: 'channel_not_found' });
     const poolIds = channelPoolIds(configured);
     if (poolIds.length > 1 && !poolId) throw Object.assign(new Error('请选择要检测的池'), { statusCode: 400, code: 'pool_required' });
     if (poolId !== undefined && !poolIds.includes(poolId)) throw Object.assign(new Error('渠道不属于所选池'), { statusCode: 400, code: 'invalid_pool' });
-    const target = probeTarget(configured);
+    const target = probeTarget(modelId === undefined ? configured : { ...configured, testModel: modelId });
     if (!target) {
-      throw Object.assign(new Error(configured.testModel ? '检测模型尚无可调用协议' : '渠道没有可探测的模型（只有 count_tokens 能力）'),
+      throw Object.assign(new Error(modelId !== undefined ? '所选模型未配置在此渠道或没有可调用协议' : configured.testModel ? '检测模型尚无可调用协议' : '渠道没有可探测的模型（只有 count_tokens 能力）'),
         { statusCode: 409, code: 'probe_model_unavailable' });
     }
-    const { modelId, protocol } = target;
+    const { modelId: targetModelId, protocol } = target;
     const response = await gatewayControl.client.probe({ format_version: 1, source, channel_id: configured.id,
       ...(poolIds.length > 1 ? { pool_id: poolId } : {}),
-      model_id: modelId, protocol, client_run_id: randomUUID() });
-    return { response, channelId: configured.id, modelId, protocol };
+      model_id: targetModelId, protocol, client_run_id: randomUUID() });
+    return { response, channelId: configured.id, modelId: targetModelId, protocol };
   }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -804,10 +823,11 @@ export function createApp({
       return { status: 'skipped', attempted: 0 };
     }
     const channels = items(await activeClient.channels());
-    const targets = channels.filter((channel) => Number(channel.status) === 1).flatMap((channel) =>
+    const targets = channels.filter((channel) => Number(channel.status) === 1 && !activeChannelHealthStore.isProbePaused?.(channel.id)).flatMap((channel) =>
       gatewayPanel ? channelPoolIds(channel).map((poolId) => ({ channel, poolId })) : [{ channel }]);
     const results = [];
     for (const { channel, poolId } of targets) {
+      if (activeChannelHealthStore.isProbePaused?.(channel.id)) continue;
       try { results.push(await probeChannelHealth(channel, 'scheduled', poolId)); }
       catch (error) {
         if (!gatewayPanel) throw error;
@@ -817,7 +837,7 @@ export function createApp({
       }
     }
     markOverviewStale();
-    return { status: 'completed', attempted: targets.length, results };
+    return { status: 'completed', attempted: results.length, results };
   }
 
   function triggerChannelHealthProbes() {
@@ -833,7 +853,7 @@ export function createApp({
   async function startupGatewayProbes() {
     await refreshGatewayProjection().catch(() => {});
     const interval = activeChannelHealthIntervalMs, now = Date.now();
-    const due = (gatewayControl.config()?.channels ?? []).filter((channel) => channel.enabled && probeTarget(channel))
+    const due = (gatewayControl.config()?.channels ?? []).filter((channel) => channel.enabled && !activeChannelHealthStore.isProbePaused?.(channel.id) && probeTarget(channel))
       .some((channel) => {
         const last = activeGatewayProjection.latestProbeMs?.(channel.id) ?? null;
         return last === null || now - last >= interval;
@@ -851,12 +871,25 @@ export function createApp({
     channelHealthTimer.unref?.();
   }
 
+  function requestOptions(logs = [], channels = []) {
+    const names = new Map(channels.map(({ id, name }) => [String(id), name]));
+    const models = new Set(), options = new Map();
+    for (const log of logs) {
+      if (log.isModelTest) continue;
+      if (log.model) models.add(log.model);
+      if (!log.channelId) continue;
+      const id = String(log.channelId);
+      if (!options.has(id)) options.set(id, { id, name: names.get(id) || log.channelName || `#${id}` });
+    }
+    return { requestModels: [...models].sort(), requestChannels: [...options.values()].sort((a, b) => a.id.localeCompare(b.id)) };
+  }
+
   function cachedOverview(entry, cacheStatus, error = null) {
     const { logs, errors, ...rest } = entry.value;
     return {
       ...rest,
       requestTotal: Array.isArray(logs) ? logs.length : 0,
-      requestModels: [...new Set((logs || []).map((log) => log.model).filter(Boolean))].sort(),
+      ...requestOptions(logs, rest.channels),
       cacheStatus,
       cacheAgeMs: Math.max(0, Date.now() - entry.fetchedAt),
       cacheError: error?.message || null,
@@ -892,6 +925,7 @@ export function createApp({
     const period = resolvePeriod({
       period: url.searchParams.get('period'),
       hours: url.searchParams.get('hours'),
+      day: url.searchParams.get('day'),
     });
     const force = url.searchParams.get('force') === '1';
     const entry = overviewCache.get(period.cacheKey);
@@ -918,6 +952,7 @@ export function createApp({
     const period = resolvePeriod({
       period: url.searchParams.get('period'),
       hours: url.searchParams.get('hours'),
+      day: url.searchParams.get('day'),
     });
     const force = url.searchParams.get('force') === '1';
     const entry = recentLogCache.get(period.cacheKey);
@@ -965,6 +1000,7 @@ export function createApp({
     const period = resolvePeriod({
       period: url.searchParams.get('period'),
       hours: url.searchParams.get('hours'),
+      day: url.searchParams.get('day'),
     });
     const fresh = url.searchParams.get('fresh') === '1';
 
@@ -1030,6 +1066,7 @@ export function createApp({
 
     return {
       items: pageItems,
+      ...requestOptions(mergedLogs, entry.value.channels),
       page,
       pageSize: REQUEST_PAGE_SIZE,
       total,
@@ -1402,6 +1439,7 @@ export function createApp({
       if (gatewayPanel) {
         refreshGatewayProjection().catch(() => {});
         const result = gatewayPanel.overview(url.searchParams);
+        result.channels = result.channels.map((channel) => ({ ...channel, probePaused: activeChannelHealthStore.isProbePaused?.(channel.id) ?? false }));
         result.modelPricing = activeModelPricingStore.snapshot?.() || null;
         result.pricingCatalog = pricingCatalog(items(await activeClient.channels()));
         result.probeSettings = channelHealthSettings();
@@ -1426,7 +1464,7 @@ export function createApp({
       return;
     }
     if (gatewayPanel && !['/api/cost-sync', '/api/model-pricing-sync', '/api/wallet-refresh'].includes(url.pathname)
-      && !/^\/api\/channels\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:wallet|wallet-refresh|cost-sync|cost|test)$/.test(url.pathname)) {
+      && !/^\/api\/channels\/[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\/(?:wallet|wallet-refresh|cost-sync|cost|test|probe-settings)$/.test(url.pathname)) {
       throw Object.assign(new Error('此入口尚未接入网关候选'), { statusCode: 503, code: 'gateway_feature_pending' });
     }
     if (url.pathname === '/api/cost-sync' && req.method === 'POST') {
@@ -1638,6 +1676,17 @@ export function createApp({
       await createChannel(req, res);
       return;
     }
+    const probeSettingsId = routeChannelId(url.pathname, 'probe-settings');
+    if (probeSettingsId && req.method === 'POST') {
+      requireWrite();
+      const payload = await readJson(req, 16 * 1024);
+      if (!payload || typeof payload.paused !== 'boolean') throw Object.assign(new Error('paused 必须为布尔值'), { statusCode: 400 });
+      const channels = items(await activeClient.channels());
+      if (!channels.some((channel) => String(channel.id) === String(probeSettingsId))) throw Object.assign(new Error('Channel not found'), { statusCode: 404 });
+      const settings = await activeChannelHealthStore.setProbePaused(probeSettingsId, payload.paused);
+      markOverviewStale();
+      json(res, 200, settings); return;
+    }
     const testId = routeChannelId(url.pathname, 'test');
     if (testId && req.method === 'POST') {
       requireWrite();
@@ -1649,9 +1698,12 @@ export function createApp({
       if (gatewayPanel && payload.wait !== undefined && typeof payload.wait !== 'boolean') {
         throw Object.assign(new Error('检测参数格式错误'), { statusCode: 400, code: 'invalid_contract' });
       }
+      if (gatewayPanel && payload.modelId !== undefined && (typeof payload.modelId !== 'string' || !payload.modelId.trim() || payload.modelId.length > 255)) {
+        throw Object.assign(new Error('请选择有效的检测模型'), { statusCode: 400, code: 'invalid_contract' });
+      }
       if (gatewayPanel) {
         const startedAt = Date.now();
-        const { response: probe, channelId: configuredId, modelId, protocol } = await submitGatewayProbe(channel, 'manual', payload.poolId);
+        const { response: probe, channelId: configuredId, modelId, protocol } = await submitGatewayProbe(channel, 'manual', payload.poolId, payload.modelId);
         rememberManualProbe(probe.attempt_id);
         const pending = probe.state === 'accepted' || probe.state === 'running';
         if (!payload.wait || !pending || typeof probe.attempt_id !== 'string') { json(res, pending ? 202 : 200, probe); return; }

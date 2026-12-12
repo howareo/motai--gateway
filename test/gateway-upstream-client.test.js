@@ -35,6 +35,46 @@ test('explicit transport adapter wins over model vendor when presenting a saved 
   assert.equal(rows[1].type, 43);
 });
 
+test('gateway adapter changes retain saved account authorization and auto cost sync, but an origin change clears them', async (t) => {
+  const cfg = config(); cfg.channels = [cfg.channels[0]];
+  const client = facade({}, cfg);
+  const { store } = await walletFixture(t, client, async () => { throw new Error('no upstream request'); });
+  const costs = new CostStore(path.join(path.dirname(store.statePath), 'cost.json')); await costs.load();
+  const [original] = await client.channels();
+  // Persist the pre-fix identity shape, then migrate it while the adapter changes.
+  delete original.gatewayChannelId;
+  await store.reconcileChannels([original]);
+  await store.configure(original, { adapter: 'newapi', origin: 'https://upstream.invalid', credential: 'ACCOUNT_ACCESS' });
+  await costs.setChannelMode(original, 'auto', costs.version);
+  await costs.recordProbe(original, { status: 'ok', effective_rate_multiplier: 0.3 });
+  const key = store.state('0001').accountKey;
+
+  for (const adapter of ['openai', 'gemini', 'deepseek']) {
+    cfg.channels[0].adapter = adapter;
+    const [channel] = await client.channels();
+    await store.reconcileChannels([channel]);
+    await costs.reconcileChannels([channel]);
+    await store.configure(channel, { adapter: 'newapi' });
+    assert.equal(store.state('0001').accountKey, key);
+    assert.equal(store.publicState('0001').configured, true);
+    assert.equal(store.credential(key).current, 'ACCOUNT_ACCESS');
+    assert.equal(costs.syncState('0001').mode, 'auto');
+    assert.equal(costs.channelPricing('0001').multiplier, 0.3);
+  }
+  const reloaded = new WalletStore({ statePath: store.statePath, credentialsPath: store.credentialsPath }); await reloaded.load();
+  const reloadedCosts = new CostStore(costs.filePath); await reloadedCosts.load();
+  assert.equal(reloaded.state('0001').identity.gatewayChannelId, '0001');
+  assert.equal(reloadedCosts.syncState('0001').identity.gatewayChannelId, '0001');
+  assert.doesNotMatch(JSON.stringify(reloaded.snapshot()), /ACCOUNT_ACCESS/);
+
+  cfg.channels[0].baseUrl = 'https://different.invalid/v1';
+  const moved = await client.channels();
+  await store.reconcileChannels(moved); await costs.reconcileChannels(moved);
+  assert.equal(store.state('0001').accountKey, null);
+  assert.equal(store.credential(key), null);
+  assert.equal(costs.syncState('0001').mode, 'manual');
+});
+
 test('facade lists exact string IDs, explicit arbitrary pool and every vendor, without exposing model credentials', async () => {
   const client = facade({}); const rows = await client.channels();
   assert.equal(client.configured(), true); assert.equal(rows.length, 4);

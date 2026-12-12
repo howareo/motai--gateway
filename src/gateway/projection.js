@@ -30,7 +30,7 @@ const failure = (code) => Object.assign(new Error(code), { code });
 const decimal = (value) => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
 const futureVersion = (value, expected) => value != null && value !== expected &&
   (!decimal(String(value)) || BigInt(value) > BigInt(expected));
-const projectionDataKeys = ['generation', 'lastSeq', 'latestSeq', 'asOf', 'segments', 'days', 'rowsByHour', 'probesByChannel', 'probeTail', 'attemptIds', 'pricingVersion', 'newestMs'];
+const projectionDataKeys = ['generation', 'lastSeq', 'latestSeq', 'asOf', 'segments', 'days', 'rowsByHour', 'probesByChannel', 'probeTail', 'latestModelProbes', 'attemptIds', 'pricingVersion', 'newestMs'];
 const safeAdd = (left, right) => {
   if (!Number.isSafeInteger(left + right)) throw failure('projection_count_overflow');
   return left + right;
@@ -320,6 +320,7 @@ export class GatewayProjection {
     this.attemptIds = new Set();
     this.probesByChannel = new Map();
     this.probeTail = new Map();
+    this.latestModelProbes = new Map();
     this.newestMs = 0;
     this.pending = null;
     this.lastError = null;
@@ -464,6 +465,12 @@ export class GatewayProjection {
       if (timestamp < cutoff && !probe) continue;
       const kept = slimRow(row);
       if (probe) {
+        // Rebuilt from the persisted segments, independent of the health window and its 60-row tail.
+        if (!this.latestModelProbes.has(kept.meta.channelId)) this.latestModelProbes.set(kept.meta.channelId, new Map());
+        const results = this.latestModelProbes.get(kept.meta.channelId);
+        const key = JSON.stringify([kept.meta.poolId, kept.meta.modelId]);
+        const previous = results.get(key);
+        if (!previous || probeOrder(previous, kept) < 0) results.set(key, kept);
         // The newest probes of a channel stay whatever their age, so the usual "latest probes" read never needs the disk.
         if (!this.probeTail.has(kept.meta.channelId)) this.probeTail.set(kept.meta.channelId, []);
         const tail = this.probeTail.get(kept.meta.channelId);
@@ -658,6 +665,11 @@ export class GatewayProjection {
 
   // Start time (ms) of the newest probe of this channel, or null when it has none.
   latestProbeMs(channelId) { return this.probeTail.get(channelId)?.at(-1)?.ms ?? null; }
+
+  modelProbeResults(channelId) {
+    return [...(this.latestModelProbes.get(channelId)?.values() ?? [])]
+      .map((row) => ({ ...probeShape(row), poolId: row.meta.poolId, state: 'completed', errorClass: row.errorClass }));
+  }
 
   // The terminal probe attempt with this id, or null while it has not reached a terminal state yet.
   probeResult(channelId, attemptId) {

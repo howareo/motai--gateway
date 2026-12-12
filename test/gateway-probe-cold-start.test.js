@@ -61,6 +61,16 @@ test('cold start with a saved interval probes on that interval without any save'
   assert.equal(calls.probes, 2);
 });
 
+test('a persisted channel pause suppresses startup and interval probes but leaves its peer running', async (t) => {
+  const { app, calls, tick } = await coldStart(t, { startup: true, lastProbeAgoMs: null,
+    channels: [{ id: 'paused' }, { id: 'active' }],
+    stateFile: { schemaVersion: 1, settings: { probeIntervalMinutes: 15, pausedChannelIds: ['paused'] }, channels: {} } });
+  await tick(15 * MINUTE);
+  assert.equal(calls.probes, 1);
+  await app.triggerChannelHealthProbes();
+  assert.equal(calls.probes, 2, 'only the active peer is probed each round');
+});
+
 test('cold start without a state file probes on the 15 minute default', async (t) => {
   const { calls, tick, filePath } = await coldStart(t, {});
   assert.ok(filePath);

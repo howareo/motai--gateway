@@ -1,0 +1,115 @@
+[
+  {
+    "persona_id": "anthropic",
+    "character_id": "claude",
+    "path": "characters/claude/adult/zipzippipe-pixiv-148186519-p02.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p2.jpg",
+    "sha256": "6fb3d6568ccd23cea1437226947276ab052bcdd47d6b7d55d8b5ca148c779782",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  },
+  {
+    "persona_id": "openai",
+    "character_id": "gpt",
+    "path": "characters/gpt/adult/zipzippipe-pixiv-148186519-p03.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p3.jpg",
+    "sha256": "c47948cd25efcf7ad4a5179288c8452445d57d6dfc379fb27ab6e809a6970157",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  },
+  {
+    "persona_id": "gemini",
+    "character_id": "gemini",
+    "path": "characters/gemini/adult/zipzippipe-pixiv-148186519-p04.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p4.jpg",
+    "sha256": "1353cf80c62b1841f0b59671a693aef945a297c586c9ad32f1a36efc5e3e15ab",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  },
+  {
+    "persona_id": "xai",
+    "character_id": "grok",
+    "path": "characters/grok/adult/zipzippipe-pixiv-148186519-p07.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p7.jpg",
+    "sha256": "a5a4b4c95f905034b64bf80237f1b859ade0e6e31cadf4db40f9642124e171bb",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  },
+  {
+    "persona_id": "deepseek",
+    "character_id": "deepseek",
+    "path": "characters/deepseek/adult/zipzippipe-pixiv-148186519-p00.jpg",
+    "creators": [
+      "上善无形（角色原型）",
+      "ZipZipPipe（女仆二次设计）"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p0.jpg",
+    "sha256": "73264faff3511347b1b9668d5d937cbb3f2402f8bb03cc158fc8a81bfc2d077c",
+    "license": {
+      "status": "author_declared",
+      "identifier": "CC-BY-NC-SA-4.0",
+      "evidence_url": "https://www.bilibili.com/video/BV1tE9XBbErS/",
+      "note": "上善无形原角色 → ZipZipPipe 女仆二次设计；社区补充图的具体绘制者仍未核实。"
+    }
+  },
+  {
+    "persona_id": "moonshot",
+    "character_id": "kimi",
+    "path": "characters/kimi/adult/zipzippipe-pixiv-148186519-p05.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p5.jpg",
+    "sha256": "14eb96127c1c7233d3b649f946decdfd8eebb169da2b357b928dd301624186a7",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  },
+  {
+    "persona_id": "zhipu",
+    "character_id": "glm",
+    "path": "characters/glm/adult/zipzippipe-pixiv-148186519-p06.jpg",
+    "creators": [
+      "ZipZipPipe"
+    ],
+    "download_url": "https://i.pximg.net/img-original/img/2026/08/09/01/18/27/148186519_p6.jpg",
+    "sha256": "b15ddcb0cc9308087182da75e65e77b3ed14b8d20278b36f76e4712d2df965b8",
+    "license": {
+      "status": "author_sharing_statement",
+      "identifier": null,
+      "evidence_url": "https://www.bilibili.com/video/BV1bARXBYEZz/",
+      "note": "作者说明作品开放分享与再创作，未核实这些角色适用统一标准许可证，不推断为 CC0 / MIT。"
+    }
+  }
+]

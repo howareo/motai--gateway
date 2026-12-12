@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApp } from '../src/server.js';
+import { ChannelHealthStore } from '../src/channel-health-store.js';
 import { GatewayControl } from '../src/gateway/control.js';
 import { ConfigPublisher } from '../src/gateway/config-publisher.js';
 import { GatewayProjection } from '../src/gateway/projection.js';
@@ -16,14 +17,14 @@ const statusSample = (await fixture('internal-api-samples')).samples.status;
 const MODEL = 'Model/Probe';
 
 // A gateway console with a fake core: probes are accepted at once and only become terminal attempts when a test says so.
-async function setup(t, { appOptions = {}, missingTestModel = false, countTokensOnly = false } = {}) {
+async function setup(t, { appOptions = {}, missingTestModel = false, countTokensOnly = false, extraModels = [] } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'motai-manual-probe-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = await fixture('config-valid'), credentials = await fixture('credentials-valid');
-  config.models = [{ id: MODEL, vendor: 'openai' }];
+  config.models = [{ id: MODEL, vendor: 'openai' }, ...extraModels.map((model) => ({ id: model.model_id, vendor: 'openai' }))];
   config.aliases = []; config.callers = [];
   config.channels = [{ ...config.channels[0], id: 'probe-channel', name: 'probe-channel', enabled: true,
-    models: [{ model_id: MODEL, upstream_model: 'Upstream/Probe', capabilities: countTokensOnly ? ['count_tokens'] : ['count_tokens', 'chat_completions'] }] }];
+    models: [{ model_id: MODEL, upstream_model: 'Upstream/Probe', capabilities: countTokensOnly ? ['count_tokens'] : ['count_tokens', 'chat_completions'] }, ...extraModels] }];
   const state = { committed: null, jobs: [], events: [] };
   const client = {
     status: async () => ({ ...statusSample, serving_gen: state.committed, committed_gen: state.committed }),
@@ -53,7 +54,7 @@ async function setup(t, { appOptions = {}, missingTestModel = false, countTokens
   const app = createApp({ gatewayControl: control, gatewayProjection: projection,
     client: new Proxy({}, { get: () => () => { throw new Error('Legacy client must not serve gateway probes'); } }),
     costStore, modelPricingStore: priceStore, newApiPricingSyncStore: noop, walletStore: { ...noop, publicState: () => null },
-    walletService: noop, channelHealthStore: { ...noop, probeIntervalMinutes: 60 }, logCacheStore: { ...noop },
+    walletService: noop, channelHealthStore: new ChannelHealthStore({ filePath: path.join(directory, 'health.json'), probeIntervalMinutes: 60 }), logCacheStore: { ...noop },
     costSyncIntervalMs: 3600000, channelHealthIntervalMs: 3600000, modelPricingSyncIntervalMs: 3600000, ...appOptions });
   t.after(() => app.close());
   await app.start({ host: '127.0.0.1', port: 0 });
@@ -88,10 +89,50 @@ async function setup(t, { appOptions = {}, missingTestModel = false, countTokens
 
 const nextJob = async (state, count = 1) => { for (let i = 0; i < 200 && state.jobs.length < count; i++) await new Promise((r) => setTimeout(r, 5)); return state.jobs[count - 1]; };
 
+test('manual model selection only probes a configured callable model and never changes the default', async (t) => {
+  const { app, state, request } = await setup(t, { extraModels: [
+    { model_id: 'Second/Model', upstream_model: 'Upstream/Second', capabilities: ['responses'] },
+    { model_id: 'Count/Only', upstream_model: 'Count/Only', capabilities: ['count_tokens'] }
+  ] });
+  for (const modelId of ['', 42, {}, 'x'.repeat(256)]) {
+    assert.equal((await request('/api/channels/probe-channel/test', { modelId })).status, 400);
+  }
+  for (const modelId of ['Other/Channel', 'Count/Only']) {
+    assert.equal((await request('/api/channels/probe-channel/test', { modelId })).status, 409);
+  }
+  assert.equal(state.jobs.length, 0);
+  const result = await request('/api/channels/probe-channel/test', { modelId: 'Second/Model' });
+  assert.equal(result.status, 202);
+  assert.equal(state.jobs[0].request.model_id, 'Second/Model');
+  assert.equal(state.jobs[0].request.protocol, 'responses');
+  await request('/api/channels/probe-channel/test', {});
+  assert.equal(state.jobs[1].request.model_id, MODEL, 'manual selection did not change automatic probe model');
+});
+
+test('channel pause requires a valid channel and boolean, skips scheduled probes but allows manual tests', async (t) => {
+  const { app, state, request, channelOverview } = await setup(t);
+  assert.equal((await request('/api/channels/probe-channel/probe-settings', { paused: 'true' })).status, 400);
+  assert.equal((await request('/api/channels/missing/probe-settings', { paused: true })).status, 404);
+  const paused = await request('/api/channels/probe-channel/probe-settings', { paused: true });
+  assert.equal(paused.status, 200); assert.equal(paused.body.probePaused, true);
+  assert.equal((await channelOverview()).probePaused, true);
+  assert.equal((await app.triggerChannelHealthProbes()).attempted, 0);
+  assert.equal(state.jobs.length, 0);
+  assert.equal((await request('/api/channels/probe-channel/test', { modelId: MODEL })).status, 202);
+  assert.equal(state.jobs.length, 1);
+  const resumed = await request('/api/channels/probe-channel/probe-settings', { paused: false });
+  assert.equal(resumed.body.probePaused, false);
+  assert.equal((await app.triggerChannelHealthProbes()).attempted, 1);
+  assert.equal(state.jobs.length, 2);
+  assert.equal((await channelOverview()).enabled, true, 'pause never disables the forwarding channel');
+});
+
 test('wait=true returns the real outcome with latency, and the result joins the channel history marked manual', async (t) => {
   const { state, request, finish, channelOverview } = await setup(t, { appOptions: { manualProbePollMs: 10 } });
   const pending = request('/api/channels/probe-channel/test', { wait: true });
-  await finish(await nextJob(state), { durationMs: 3200 });
+  const job = await nextJob(state);
+  assert.deepEqual((await channelOverview()).modelTestResults, [], 'an accepted request is not a completed result');
+  await finish(job, { durationMs: 3200 });
   const result = await pending;
   assert.equal(result.status, 200);
   assert.equal(result.body.state, 'completed');
@@ -110,6 +151,13 @@ test('wait=true returns the real outcome with latency, and the result joins the 
   assert.equal(channel.recentProbes[0].attemptId, result.body.attempt_id);
   assert.equal(channel.recentProbes[0].source, 'manual');
   assert.equal(channel.state, 'healthy');
+  assert.equal(channel.modelTestResults.length, 1);
+  assert.equal(channel.modelTestResults[0].state, 'completed');
+  assert.equal(channel.modelTestResults[0].poolId, channel.poolId);
+  assert.equal(channel.modelTestResults[0].model, MODEL);
+  assert.equal(channel.modelTestResults[0].attemptId, result.body.attempt_id);
+  assert.deepEqual((await channelOverview()).modelTestResults, channel.modelTestResults, 'another page load returns the saved result');
+  assert.equal(state.jobs.length, 1, 'reading saved results does not run another probe');
 });
 
 test('a failed wait=true probe reports the upstream status and error class and still lands in the history', async (t) => {

@@ -7,6 +7,14 @@ const appPath = new URL('../public/app.js', import.meta.url);
 const cssPath = new URL('../public/styles.css', import.meta.url);
 const htmlPath = new URL('../public/index.html', import.meta.url);
 
+test('channel menus can extend past the final row without losing the delete action', async () => {
+  const [css, html] = await Promise.all([readFile(cssPath, 'utf8'), readFile(htmlPath, 'utf8')]);
+  assert.match(html, /id="channels"[\s\S]*?<div class="table-frame">[\s\S]*?id="channel-body"/);
+  assert.match(css, /#channels > \.table-frame:has\(\.channel-more\[open\]\) \{ overflow: visible; \}/);
+  assert.match(css, /\.channel-row:last-child \.channel-more-menu \{ top: auto; bottom: calc\(100% \+ 5px\); \}/, 'the final row opens upward to stay above the mobile dock');
+  assert.match(css, /\.table-frame \{[^}]*overflow: hidden;/, 'closed menus keep the existing rounded frame');
+});
+
 test('renders missing metric and request values as empty strings', async () => {
   const [app, html] = await Promise.all([
     readFile(appPath, 'utf8'),
@@ -84,6 +92,9 @@ test('renders every reasoning effort with a distinct stable badge style', async 
   assert.match(app, /reasoningLevels\.has\(normalized\) \? normalized : 'other'/);
   assert.match(app, /badge\.className = value \? `reasoning-badge reasoning-\$\{level\}` : 'reasoning-empty'/);
   assert.match(css, /\.reasoning-badge \{[^}]*min-width: 62px;[^}]*justify-content: center;/);
+  const html = await readFile(htmlPath, 'utf8');
+  assert.match(html, /<th class="request-reasoning-heading">推理强度<\/th>/);
+  assert.match(css, /\.request-table \.request-reasoning-heading, \.request-table \.request-reasoning \{ text-align: center; \}/);
   assert.match(css, /@media \(max-width: 719px\) \{\s*\.topbar \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto auto;/);
   assert.match(css, /@media \(max-width: 719px\)[\s\S]*?\.page-nav \{ position: fixed;[^}]*env\(safe-area-inset-bottom\)/);
   assert.ok(colors.every(Boolean), 'every level needs its own text color');

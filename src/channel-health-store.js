@@ -78,6 +78,7 @@ export class ChannelHealthStore {
     this.now = now;
     this.probeIntervalMinutes = normalizeProbeIntervalMinutes(probeIntervalMinutes);
     this.channels = Object.create(null);
+    this.pausedChannelIds = new Set();
     this.writeQueue = Promise.resolve();
   }
 
@@ -106,6 +107,7 @@ export class ChannelHealthStore {
         this.probeIntervalMinutes,
       );
       this.channels = parsed.channels && typeof parsed.channels === 'object' ? parsed.channels : {};
+      this.pausedChannelIds = new Set((parsed.settings?.pausedChannelIds ?? []).map(normalizeChannelId));
       this.trim();
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
@@ -118,7 +120,7 @@ export class ChannelHealthStore {
   persist() {
     return atomicWriteJson(this.filePath, {
       schemaVersion: SCHEMA_VERSION,
-      settings: { probeIntervalMinutes: this.probeIntervalMinutes },
+      settings: { probeIntervalMinutes: this.probeIntervalMinutes, pausedChannelIds: [...this.pausedChannelIds] },
       channels: this.channels,
     });
   }
@@ -137,6 +139,25 @@ export class ChannelHealthStore {
       this.probeIntervalMinutes = normalized;
       await this.persist();
       return this.settings();
+    };
+    const result = this.writeQueue.then(task, task);
+    this.writeQueue = result.catch(() => {});
+    return result;
+  }
+
+  isProbePaused(channelId) {
+    return this.pausedChannelIds.has(normalizeChannelId(channelId));
+  }
+
+  setProbePaused(channelId, paused) {
+    const id = normalizeChannelId(channelId);
+    if (typeof paused !== 'boolean') throw Object.assign(new Error('paused must be a boolean'), { statusCode: 400 });
+    const task = async () => {
+      const previous = this.pausedChannelIds;
+      this.pausedChannelIds = new Set(previous);
+      if (paused) this.pausedChannelIds.add(id); else this.pausedChannelIds.delete(id);
+      try { await this.persist(); } catch (error) { this.pausedChannelIds = previous; throw error; }
+      return { id, probePaused: paused };
     };
     const result = this.writeQueue.then(task, task);
     this.writeQueue = result.catch(() => {});

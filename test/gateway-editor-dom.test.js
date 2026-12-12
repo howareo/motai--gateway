@@ -19,6 +19,33 @@ function setup({ create = false, api = async () => active, confirm = () => true,
   return { ...dom, get session() { return session; }, $, input };
 }
 
+test('gateway DOM: model mapping is visible, editable, saved and reset without upstream requests', async () => {
+  const calls = [];
+  const ui = setup({ api: async (path, options) => { calls.push({ path, body: JSON.parse(options.body) }); return active; } });
+  assert.match(ui.$('[data-mapping-model="Model/A"]').querySelector('span').textContent, /Model\/A → upstream-a/);
+  await ui.input('mappingSource', 'gemini-3.8-flash');
+  await ui.input('mappingTarget', 'as/gemini-3.8-flash');
+  await ui.$('[data-editor-add-mapping]').dispatch('click');
+  assert.deepEqual(calls, [], 'editing a mapping does not call the API or test a model');
+  assert.ok(ui.session.draft.selected.includes('gemini-3.8-flash'));
+  assert.equal(ui.$('[name="mappingSource"]').value, '');
+  let row = ui.$('[data-mapping-model="gemini-3.8-flash"]');
+  assert.match(row.querySelector('span').textContent, /gemini-3\.8-flash → as\/gemini-3\.8-flash/);
+  await row.querySelectorAll('button')[0].dispatch('click');
+  assert.equal(ui.$('[name="mappingSource"]').value, 'gemini-3.8-flash');
+  assert.equal(ui.$('[name="mappingTarget"]').value, 'as/gemini-3.8-flash');
+  await ui.input('mappingTarget', 'as/gemini-3.8-flash-v2');
+  await ui.$('[data-editor-add-mapping]').dispatch('click');
+  row = ui.$('[data-mapping-model="Model/A"]');
+  await row.querySelectorAll('button')[1].dispatch('click');
+  assert.equal(ui.$('[data-mapping-model="Model/A"]'), null);
+  assert.ok(ui.session.draft.selected.includes('Model/A'));
+  await ui.$('form').dispatch('submit');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/api/gateway/channels/change');
+  assert.equal(calls[0].body.change.channel.models.find((m) => m.modelId === 'gemini-3.8-flash').upstreamModel, 'as/gemini-3.8-flash-v2');
+});
+
 test('gateway DOM: add a named group in the draft, select it as primary and save it with the channel', async () => {
   const calls = [];
   const ui = setup({ api: async (_, options) => { calls.push(JSON.parse(options.body)); return active; } });

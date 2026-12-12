@@ -45,6 +45,12 @@ func prepareGeminiResponses(data []byte) ([]byte, *geminiResponsesCompat, error)
 	if !strings.HasPrefix(geminiText(body["model"]), "gemini-") {
 		return data, nil, nil
 	}
+	// Give Neon room beyond the upstream default while preserving explicit caller budgets.
+	if geminiText(body["model"]) == "gemini-4-neon" {
+		if _, specified := body["max_output_tokens"]; !specified {
+			body["max_output_tokens"] = json.Number("131072")
+		}
+	}
 	if body["instructions"] == geminiDefaultCodexIdentity {
 		body["instructions"] = geminiShortCodexIdentity
 	}

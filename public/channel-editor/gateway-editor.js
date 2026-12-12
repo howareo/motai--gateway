@@ -1,6 +1,6 @@
 import { createGatewaySession } from './gateway-session.js';
 import { mountFetchModelsDialog } from './model-picker.js';
-import { modelVendorId, setSelectedModels } from './state.js';
+import { setSelectedModels } from './state.js';
 
 export function openGatewayEditor({ dialog, template, config, channel, api, onSaved, notify = () => {}, trigger, tab = 'basic', mountBilling, onSession = () => {}, created = false }) {
   dialog.replaceChildren(template.content.cloneNode(true));
@@ -10,7 +10,7 @@ export function openGatewayEditor({ dialog, template, config, channel, api, onSa
   let session;
   let initial = true;
   let previousSaveStatus;
-  let latestConfig, createdChannelId, previousSelected, previousTestModel, previousProtocol, previousVendor;
+  let latestConfig, createdChannelId, previousSelected, previousTestModel, previousProtocol, previousAdapter, previousVendor;
   const setActiveNav = (value) => {
     for (const button of dialog.querySelectorAll('[data-editor-jump]')) {
       const active = button.dataset.editorJump === value;
@@ -68,6 +68,23 @@ export function openGatewayEditor({ dialog, template, config, channel, api, onSa
     }
   };
   const selectedSummary = (ids) => ids.length ? `已选 ${ids.length} 个模型：${ids.slice(0, 3).join('、')}${ids.length > 3 ? ' 等' : ''}` : '尚未选择模型';
+  const renderMappings = () => {
+    const box = $('[data-editor-mappings]'), mappings = session.modelMappings;
+    box.replaceChildren(); box.hidden = mappings.length === 0;
+    for (const { modelId, upstreamModel } of mappings) {
+      const row = document.createElement('div'); row.className = 'model-capability-row'; row.setAttribute('role', 'listitem');
+      row.setAttribute('data-mapping-model', modelId);
+      const name = document.createElement('span'); name.className = 'model-picker-id';
+      name.textContent = `${modelId} → ${upstreamModel}`; name.title = name.textContent; row.append(name);
+      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'text-button'; edit.textContent = '编辑';
+      edit.setAttribute('aria-label', `编辑 ${modelId} 的模型映射`);
+      edit.addEventListener('click', () => { $('[name="mappingSource"]').value = modelId; $('[name="mappingTarget"]').value = upstreamModel; $('[name="mappingTarget"]').focus(); });
+      const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'text-button'; reset.textContent = '恢复同名';
+      reset.setAttribute('aria-label', `将 ${modelId} 恢复为同名转发`);
+      reset.addEventListener('click', () => session.mapModel(modelId, modelId));
+      row.append(edit, reset); box.append(row);
+    }
+  };
   const render = (draft) => {
     if (draft.closed) return;
     const locked = draft.saving || ['pending', 'unknown', 'active'].includes(draft.saveStatus);
@@ -81,13 +98,16 @@ export function openGatewayEditor({ dialog, template, config, channel, api, onSa
     $('[data-editor-result]').textContent = draft.saveStatus === 'active' ? '已生效' : draft.saveStatus === 'pending'
       ? '已保存，等待生效；当前仍使用原配置。' : draft.saveStatus === 'unknown' ? '保存结果尚待核对；重试会沿用同一操作，避免重复创建。' : draft.saving ? '正在保存' : '';
     $('[data-editor-selected-summary]').textContent = selectedSummary(draft.selected);
+    $('[name="protocol"]').value = draft.protocol;
     const selectionChanged = draft.selected !== previousSelected;
-    if (selectionChanged || draft.protocol !== previousProtocol) renderCapabilities();
-    const unknown = draft.selected.filter((id) => !modelVendorId(id, vendors));
+    if (selectionChanged || draft.protocol !== previousProtocol || draft.adapter !== previousAdapter) { renderCapabilities(); renderMappings(); }
+    const unknown = session.unresolvedModels;
     $('[data-editor-vendor-note]').textContent = unknown.length && !draft.vendor.trim() ? '以下模型未识别厂商，请在高级设置中补充：' + unknown.join('、') : '';
     if (unknown.length && !draft.vendor.trim() && (selectionChanged || draft.vendor !== previousVendor)) $('[data-editor-advanced]').open = true;
     $('[data-editor-protocol-note]').textContent = draft.protocolChanged
-      ? `保存后，全部 ${draft.selected.length} 个已选模型的接口将改为 ${draft.protocol}。` : '';
+      ? draft.protocol === 'auto' ? '保存后，已选模型的路由接口按当前适配器规则重新登记；这不是上游逐项实测。'
+        : `保存后，全部 ${draft.selected.length} 个已选模型的接口将改为 ${draft.protocol === 'openai_compatible' ? 'Chat Completions + Responses' : draft.protocol}。`
+      : draft.protocol === 'auto' ? '按适配器规则登记路由接口；拉取模型仅更新目录，不验证接口可用性。' : '';
     $('[data-editor-fetch]').disabled = locked || draft.discoveryStatus === 'loading';
     $('[data-editor-fetch-status]').textContent = draft.discoveryStatus === 'loading' ? `正在拉取 ${draft.baseUrl}`
       : draft.discoveryError || (draft.observedAt ? `目录 ${draft.discovered.length} 个 · ${draft.observedAt}` : session.discoveryBlock || '填写连接后拉取目录，勾选并保存后生效');
@@ -108,7 +128,7 @@ export function openGatewayEditor({ dialog, template, config, channel, api, onSa
     if (previousTestModel && !draft.selected.includes(previousTestModel)) $('[data-editor-probe-note]').textContent = '原探活模型已移除，已回到首个已选模型。';
     else if (draft.testModel) $('[data-editor-probe-note]').textContent = '';
     previousSelected = draft.selected; previousTestModel = draft.testModel;
-    previousProtocol = draft.protocol; previousVendor = draft.vendor;
+    previousProtocol = draft.protocol; previousAdapter = draft.adapter; previousVendor = draft.vendor;
     if (draft.saveStatus === 'active' && previousSaveStatus !== 'active') $('[data-editor-result]').focus({ preventScroll: true });
     previousSaveStatus = draft.saveStatus;
   };
@@ -162,6 +182,11 @@ export function openGatewayEditor({ dialog, template, config, channel, api, onSa
     if (window.confirm(`确认将此渠道已保存的凭据发送到当前上游 ${session.draft.baseUrl}？`)) session.credential('keep', '', true);
   });
   $('[name="modelsText"]').addEventListener('input', (event) => session.select(event.target.value));
+  $('[data-editor-add-mapping]').addEventListener('click', () => {
+    if (session.mapModel($('[name="mappingSource"]').value, $('[name="mappingTarget"]').value)) {
+      $('[name="mappingSource"]').value = ''; $('[name="mappingTarget"]').value = '';
+    }
+  });
   $('[data-editor-fetch]').addEventListener('click', () => {
     if (session.discoveryBlock) session.discover();
     else fetchDialog.open();

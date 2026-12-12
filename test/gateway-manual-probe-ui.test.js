@@ -23,13 +23,20 @@ function setup() {
       pending.push({ resolve, reject });
     }) });
   for (const name of ['probeDuration', 'probeFailureReason', 'probeGatewayChannel']) vm.runInContext(source(name), context);
-  const click = () => context.probeGatewayChannel(channel, 'claude', button);
+  const click = (modelId, poolId = 'claude') => context.probeGatewayChannel(channel, poolId, button, modelId);
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
   return { state, button, channel, toasts, calls, refreshes, pending, click, settle };
 }
 
 const completed = (extra = {}) => ({ state: 'completed', success: true, latencyMs: 3200, waitedMs: 4100, model: 'claude-sonnet-5.5',
   protocol: 'chat_completions', statusCode: 200, errorClass: null, ...extra });
+
+test('a model chosen in the dialog is sent explicitly and its result is returned for the model row', async () => {
+  const ui = setup(); const pending = ui.click('claude-other');
+  assert.deepEqual(ui.calls[0].body, { poolId: 'claude', wait: true, modelId: 'claude-other' });
+  const result = completed({ model: 'claude-other' }); ui.pending[0].resolve(result);
+  assert.equal(await pending, result);
+});
 
 test('click shows the busy state at once, asks the server to wait, and a success toast carries the duration', async () => {
   const ui = setup();
@@ -112,7 +119,8 @@ test('a rejected request shows its reason and releases the button', async () => 
 test('a second click while the first probe runs is ignored, and the button works again afterwards', async () => {
   const ui = setup();
   const first = ui.click();
-  await ui.click();
+  const blocked = await ui.click();
+  assert.equal(blocked.state, 'error'); assert.match(blocked.message, /已有检测在进行/);
   await ui.click();
   assert.equal(ui.calls.length, 1, 'repeated clicks send nothing');
   ui.pending[0].resolve(completed());
@@ -121,6 +129,13 @@ test('a second click while the first probe runs is ignored, and the button works
   assert.equal(ui.calls.length, 2, 'after the first probe ended the button works again');
   ui.pending[1].resolve(completed());
   await again;
+});
+
+test('a mismatched group returns an explicit error instead of a fake pending result', async () => {
+  const ui = setup();
+  const result = await ui.click('Model/B', 'other');
+  assert.equal(result.state, 'error'); assert.match(result.message, /不属于所选分组/);
+  assert.equal(ui.calls.length, 0);
 });
 
 test('a channel row keeps the busy state when the list is rendered again during a probe', () => {

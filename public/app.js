@@ -2,8 +2,10 @@ import { parseModelList } from './shared/model-list.js';
 import { createEditorDraft, setConnection, setCredential, setSelectedModels, beginDiscovery, finishDiscovery, isCurrentDiscovery, closeEditorDraft } from './channel-editor/state.js';
 import { mountModelPicker } from './channel-editor/model-picker.js';
 import { openGatewayEditor } from './channel-editor/gateway-editor.js';
+import { openModelTestDialog } from './channel-editor/model-test-dialog.js';
 import { mountGatewayBilling } from './channel-editor/billing.js';
 import { mountCallerManager } from './caller-editor/editor.js';
+import { PERSONAS, personaId, groupPersonas, createPersonaAvatar } from './personas.js';
 
 const state = {
   hours: 24,
@@ -37,6 +39,7 @@ const state = {
   requestLoading: false,
   requestPage: 1,
   requestPageData: null,
+  requestDay: '',
   requestCursors: [],
   requestCursorQuery: null,
   requestSummary: null,
@@ -98,6 +101,7 @@ const elements = {
   requestBody: $('#request-body'),
   requestSummary: $('#request-summary'),
   requestSheetPeriods: $('#request-sheet-periods'),
+  requestDayFilter: $('#request-day-filter'),
   requestEmpty: $('#request-empty'),
   requestPagination: $('#request-pagination'),
   requestPageSummary: $('#request-page-summary'),
@@ -243,9 +247,22 @@ function formatCurrencyAmount(currency, amount) {
   return format ? format.format(amount) : `${decimal.format(amount)} ${currency}`;
 }
 
-// 核心把客户端中途断开记成 request_outcome "cancelled"：请求没成功，但不是上游错误。
+// 连接中断与上游报错可以同时发生，保留两者，不把中断当成原因。
 function isClientCancelled(log) {
   return log?.requestOutcome === 'cancelled';
+}
+
+function requestErrorStatus(log) {
+  if (log.statusCode >= 400) return `HTTP ${log.statusCode}${isClientCancelled(log) ? ' · 连接中断' : ''}`;
+  return isClientCancelled(log) ? '连接中断' : log.statusCode ? `HTTP ${log.statusCode}` : '请求失败';
+}
+
+function requestErrorMessage(log) {
+  const cancelled = isClientCancelled(log);
+  const detail = log.errorMessage;
+  if (detail && (!cancelled || !['client_cancelled', 'client_gone', 'cancelled'].includes(detail))) return detail;
+  if (log.statusCode >= 400) return `上游返回 HTTP ${log.statusCode}，错误原文未记录`;
+  return cancelled ? '连接在响应完成前中断，未取得上游明确报错' : '请求失败';
 }
 
 // Numeric ids compare by value ("2" before "1012"); anything else falls back to string order.
@@ -386,15 +403,24 @@ function channelIdentity(channel) {
   return wrapper;
 }
 
+function modelPersonaLabel(model, fallbackFamily = 'unknown') {
+  model = String(model ?? '');
+  const label = document.createElement('span');
+  label.className = 'model-persona-label';
+  label.title = model;
+  const family = personaId(modelProviderOf({ models: [model] }));
+  const name = document.createElement('span');
+  name.textContent = model;
+  label.append(createPersonaAvatar(document, family === 'unknown' ? fallbackFamily : family), name);
+  return label;
+}
+
 function modelPills(models) {
   const wrapper = document.createElement('div');
   wrapper.className = 'pill-list';
   // 展示全部模型，每行一个标签；单个长名称保留完整提示。
   for (const model of models) {
-    const pill = document.createElement('span');
-    pill.textContent = model;
-    pill.title = model;
-    wrapper.append(pill);
+    wrapper.append(modelPersonaLabel(model));
   }
   return wrapper;
 }
@@ -498,11 +524,285 @@ function confirmUnhealthyPrimary(channel) {
   return new Promise((resolve) => { state.routingConfirmResolve = resolve; });
 }
 
+// Keep this UI controller in the existing static bundle: new module URLs require a server restart.
+const { createProbeHistory, syncProbeHistory } = (() => {
+  const INLINE_PROBE_SLOTS = 20;
+  let inspector;
+  let selected;
+  let restoringFocus = false;
+
+  function make(tag, text = '', className = '') {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = className;
+    return element;
+  }
+
+  function fullTime(value) {
+    if (!value) return '时间未知';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const pad = (part) => String(part).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
+
+  function resultLabel(result) {
+    return result.success ? '成功' : result.statusCode ? `HTTP ${result.statusCode}` : '失败';
+  }
+
+  function description(result, formatMs) {
+    return [fullTime(result.checkedAt), result.source === 'manual' ? '手动检测' : '自动探活', resultLabel(result), result.model, formatMs(result.latencyMs)].filter(Boolean).join(' · ');
+  }
+
+  function closePeek() {
+    if (selected?.mode === 'peek') inspector.dialog.close();
+  }
+
+  function ensureInspector() {
+    if (inspector) return;
+    const dialog = make('dialog', '', 'probe-inspector');
+    dialog.id = 'probe-inspector';
+    dialog.setAttribute('aria-label', '探活记录详情');
+    const header = make('header', '', 'probe-inspector-head');
+    const title = make('strong');
+    const close = make('button', '×', 'icon-button');
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭探活记录');
+    close.addEventListener('click', () => dialog.close());
+    header.append(title, close);
+    const detail = make('div', '', 'probe-inspector-detail');
+    detail.setAttribute('aria-live', 'polite');
+    const status = make('div', '', 'probe-detail-status');
+    const time = make('time', '', 'probe-detail-time');
+    const meta = make('div', '', 'probe-detail-meta');
+    const message = make('p', '', 'probe-detail-msg');
+    detail.append(status, time, meta, message);
+    const hint = make('p', '', 'probe-inspector-hint');
+    const body = make('div', '', 'probe-inspector-body');
+    const stepper = make('div', '', 'probe-stepper');
+    const previous = make('button', '‹ 较早');
+    const count = make('span');
+    const next = make('button', '较新 ›');
+    for (const button of [previous, next]) button.type = 'button';
+    previous.addEventListener('click', () => selectProbe(selected.index - 1));
+    next.addEventListener('click', () => selectProbe(selected.index + 1));
+    stepper.append(previous, count, next);
+    const matrix = make('div', '', 'probe-matrix');
+    matrix.setAttribute('role', 'group');
+    matrix.setAttribute('aria-label', '全部探活记录，按时间从旧到新');
+    const range = make('p', '', 'probe-history-range');
+    body.append(stepper, matrix, range);
+    dialog.append(header, detail, hint, body);
+    dialog.addEventListener('click', (event) => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      const previousSelection = selected;
+      selected = null;
+      if (previousSelection?.mode === 'pinned') {
+        const fallback = [...document.querySelectorAll('.availability-history-btn')].find((button) => button.dataset.probeChannel === String(previousSelection.channel.id));
+        const trigger = previousSelection.trigger?.isConnected ? previousSelection.trigger : fallback;
+        restoringFocus = true;
+        trigger?.focus();
+        restoringFocus = false;
+      }
+    });
+    matrix.addEventListener('keydown', (event) => {
+      const index = keyIndex(event.key, selected.index, selected.channel.recentProbes.length, 10);
+      if (index === null) return;
+      event.preventDefault();
+      selectProbe(index, true);
+    });
+    let scanning = false;
+    matrix.addEventListener('pointerdown', (event) => {
+      const tile = event.target.closest('.probe-tile');
+      if (!tile) return;
+      scanning = true;
+      matrix.setPointerCapture(event.pointerId);
+      selectProbe(Number(tile.dataset.probeIndex), true);
+    });
+    matrix.addEventListener('pointermove', (event) => {
+      if (!scanning) return;
+      const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest('.probe-tile');
+      if (tile && matrix.contains(tile)) selectProbe(Number(tile.dataset.probeIndex));
+    });
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) matrix.addEventListener(name, () => { scanning = false; });
+    document.body.append(dialog);
+    inspector = { dialog, title, status, time, meta, message, hint, previous, next, count, matrix, range };
+  }
+
+  function keyIndex(key, index, length, columns = 1) {
+    const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
+    if (key === 'Home') return 0;
+    if (key === 'End') return length - 1;
+    return key in offsets ? Math.max(0, Math.min(length - 1, index + offsets[key])) : null;
+  }
+
+  function selectProbe(index, focus = false) {
+    const records = selected.channel.recentProbes;
+    selected.index = Math.max(0, Math.min(records.length - 1, index));
+    const result = records[selected.index];
+    selected.record = result;
+    inspector.status.textContent = `${resultLabel(result)} · ${result.source === 'manual' ? '手动检测' : '自动探活'} · #${selected.index + 1}/${records.length}`;
+    inspector.status.dataset.success = String(result.success);
+    inspector.time.textContent = fullTime(result.checkedAt);
+    inspector.time.dateTime = result.checkedAt || '';
+    inspector.meta.textContent = [selected.formatMs(result.latencyMs), result.model].filter(Boolean).join(' · ');
+    inspector.message.textContent = result.message || '';
+    inspector.message.hidden = !result.message;
+    inspector.count.textContent = `${selected.index + 1} / ${records.length}`;
+    inspector.previous.disabled = selected.index === 0;
+    inspector.next.disabled = selected.index === records.length - 1;
+    for (const tile of inspector.matrix.children) {
+      const active = Number(tile.dataset.probeIndex) === selected.index;
+      tile.setAttribute('aria-pressed', String(active));
+      tile.tabIndex = active ? 0 : -1;
+      if (active && focus) tile.focus();
+    }
+  }
+
+  function positionInspector() {
+    const rect = selected.trigger?.getBoundingClientRect();
+    if (!rect) return;
+    const dialog = inspector.dialog;
+    dialog.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - dialog.offsetWidth - 8))}px`;
+    dialog.style.top = `${Math.max(8, rect.bottom + dialog.offsetHeight + 8 <= window.innerHeight ? rect.bottom + 8 : rect.top - dialog.offsetHeight - 8)}px`;
+  }
+
+  function showInspector(channel, index, formatMs, trigger, mode) {
+    if (mode === 'peek' && selected?.mode === 'pinned') return;
+    ensureInspector();
+    const wasPinned = selected?.mode === 'pinned';
+    selected = { channel, index, formatMs, trigger, mode };
+    inspector.dialog.dataset.mode = mode;
+    inspector.title.textContent = `${channel.name} · 探活记录`;
+    inspector.hint.textContent = `点击固定 · 查看全部 ${channel.recentProbes.length} 条`;
+    inspector.matrix.replaceChildren();
+    if (mode === 'pinned') {
+      channel.recentProbes.forEach((result, i) => {
+        const tile = make('button', '', `probe-tile availability-event-${result.success ? 'success' : 'error'}${result.source === 'manual' ? ' availability-event-manual' : ''}`);
+        tile.type = 'button';
+        tile.dataset.probeIndex = String(i);
+        tile.setAttribute('aria-label', description(result, formatMs));
+        tile.addEventListener('click', () => selectProbe(i));
+        inspector.matrix.append(tile);
+      });
+      inspector.range.textContent = `${fullTime(channel.recentProbes[0].checkedAt)} → ${fullTime(channel.recentProbes.at(-1).checkedAt)}`;
+    }
+    selectProbe(index);
+    if (mode === 'pinned' && !wasPinned) {
+      if (inspector.dialog.open) inspector.dialog.close();
+      inspector.dialog.showModal();
+      selectProbe(index, true);
+    } else if (!inspector.dialog.open) inspector.dialog.show();
+    positionInspector();
+  }
+
+  function createProbeHistory(channel, formatMs) {
+    const records = channel.recentProbes;
+    const block = make('div', '', 'availability-strip-block');
+    const strip = make('div', '', `availability-strip${!channel.enabled ? ' is-disabled' : channel.probePaused ? ' is-paused' : ''}`);
+    strip.setAttribute('role', 'group');
+    strip.setAttribute('aria-label', `最近 ${Math.min(INLINE_PROBE_SLOTS, records.length)} 次探活结果，共 ${records.length} 条`);
+    const start = Math.max(0, records.length - INLINE_PROBE_SLOTS);
+    const buttons = [];
+    for (let i = records.length; i < INLINE_PROBE_SLOTS; i += 1) {
+      const slot = make('span', '', 'availability-event availability-event-empty');
+      slot.setAttribute('aria-hidden', 'true');
+      strip.append(slot);
+    }
+    records.slice(start).forEach((result, i) => {
+      const button = make('button', '', `availability-event availability-event-${result.success ? 'success' : 'error'}${result.source === 'manual' ? ' availability-event-manual' : ''}`);
+      button.type = 'button';
+      button.tabIndex = i === records.length - start - 1 ? 0 : -1;
+      button.setAttribute('aria-label', description(result, formatMs));
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.addEventListener('pointerenter', (event) => { if (event.pointerType === 'mouse') showInspector(channel, start + i, formatMs, button, 'peek'); });
+      button.addEventListener('focus', () => { if (!restoringFocus) showInspector(channel, start + i, formatMs, button, 'peek'); });
+      button.addEventListener('click', () => showInspector(channel, start + i, formatMs, button, 'pinned'));
+      button.addEventListener('keydown', (event) => {
+        const index = keyIndex(event.key, i, buttons.length);
+        if (index === null) return;
+        event.preventDefault();
+        for (const item of buttons) item.tabIndex = -1;
+        buttons[index].tabIndex = 0;
+        buttons[index].focus();
+      });
+      buttons.push(button);
+      strip.append(button);
+    });
+    strip.addEventListener('pointerleave', closePeek);
+    strip.addEventListener('focusout', (event) => { if (!strip.contains(event.relatedTarget)) closePeek(); });
+    strip.addEventListener('click', (event) => {
+      if (event.target !== strip || !buttons.length) return;
+      const nearest = buttons.reduce((best, button) => {
+        const distance = (item) => Math.abs(event.clientX - (item.getBoundingClientRect().left + item.offsetWidth / 2));
+        return distance(button) < distance(best) ? button : best;
+      });
+      nearest.click();
+    });
+    block.append(strip);
+    if (records.length) {
+      const meta = make('div', '', 'availability-strip-meta');
+      const state = !channel.enabled ? '已停用 · ' : channel.probePaused ? '已暂停 · ' : '';
+      meta.append(make('span', `${state}${records.length > INLINE_PROBE_SLOTS ? `近 ${INLINE_PROBE_SLOTS}/${records.length}` : `共 ${records.length} 次`}`));
+      const history = make('button', records.length > INLINE_PROBE_SLOTS ? `全部 ${records.length} ▾` : '明细 ▾', 'availability-history-btn');
+      history.type = 'button';
+      history.dataset.probeChannel = String(channel.id);
+      history.setAttribute('aria-haspopup', 'dialog');
+      history.addEventListener('click', () => showInspector(channel, records.length - 1, formatMs, history, 'pinned'));
+      meta.append(history);
+      block.append(meta);
+    }
+    return block;
+  }
+
+  function syncProbeHistory(channels) {
+    if (!selected) return;
+    const channel = channels.find((item) => String(item.id) === String(selected.channel.id));
+    if (selected.mode === 'peek' || !channel?.recentProbes?.length) {
+      inspector.dialog.close();
+      return;
+    }
+    const { record, index, formatMs, trigger } = selected;
+    const nextIndex = channel.recentProbes.findIndex((item) => item.checkedAt === record.checkedAt && item.model === record.model && item.source === record.source);
+    const anchor = trigger?.isConnected ? trigger : [...document.querySelectorAll('.availability-history-btn')].find((button) => button.dataset.probeChannel === String(channel.id));
+    const focused = inspector.matrix.contains(document.activeElement);
+    showInspector(channel, nextIndex < 0 ? Math.min(index, channel.recentProbes.length - 1) : nextIndex, formatMs, anchor, 'pinned');
+    if (focused) selectProbe(selected.index, true);
+  }
+  return { createProbeHistory, syncProbeHistory };
+})();
+
+const probeStateLabels = { healthy: '● 正常', error: '× 异常', unknown: '○ 无数据', disabled: '○ 已停用', paused: 'Ⅱ 已暂停' };
+const renderedProbeStates = new Map();
+
+function probeStateOf(channel) {
+  if (!channel.enabled) return 'disabled';
+  if (channel.probePaused) return 'paused';
+  const success = Array.isArray(channel.recentProbes)
+    ? channel.recentProbes.findLast((probe) => probe.source !== 'manual')?.success
+    : channel.lastProbeSuccess;
+  return success === true ? 'healthy' : success === false ? 'error' : 'unknown';
+}
+
 function channelQuality(channel) {
   const wrapper = document.createElement('div');
   wrapper.className = 'quality-cell';
+  const probeState = probeStateOf(channel);
+  const badge = document.createElement('span');
+  badge.className = `probe-status probe-${probeState}`;
+  badge.textContent = probeStateLabels[probeState];
+  const previous = renderedProbeStates.get(String(channel.id));
+  if (previous && previous !== probeState) badge.classList.add('probe-changed');
+  wrapper.append(badge);
   if (state.gatewayMode === 'gateway' && !Array.isArray(channel.recentProbes)) {
-    wrapper.textContent = channel.enabled ? '检测待联调 · 尚无验证结果' : '已停用 · 检测待联调';
+    const note = document.createElement('span');
+    note.textContent = channel.enabled ? '检测待联调 · 尚无验证结果' : '已停用 · 检测待联调';
+    wrapper.append(note);
     return wrapper;
   }
   const heading = document.createElement('div');
@@ -543,29 +843,12 @@ function channelQuality(channel) {
     '结果独立于真实业务请求',
     channel.lastProbeSuccess === false ? (channel.lastProbeMessage || '最近一次探活失败') : '',
   ].filter(Boolean).join(' · ');
+  if (channel.probePaused) {
+    summary.textContent = `自动探活已暂停${channel.probeAttempts > 0 ? ` · ${summary.textContent}` : ''}`;
+    summary.title = '不影响正常转发或手动检测；已有记录保留。已发送的探活仍会完成。';
+    if (channel.probeSuccessRate === null) rate.textContent = '已暂停';
+  }
 
-  const strip = document.createElement('div');
-  strip.className = 'availability-strip';
-  strip.setAttribute('aria-label', `最近 ${channel.recentProbes.length} 次自动探活结果`);
-  const emptySlots = Math.max(0, 60 - channel.recentProbes.length);
-  for (let index = 0; index < emptySlots; index += 1) {
-    const slot = document.createElement('i');
-    slot.className = 'availability-event availability-event-empty';
-    strip.append(slot);
-  }
-  for (const result of channel.recentProbes) {
-    const event = document.createElement('i');
-    event.className = `availability-event ${result.success ? 'availability-event-success' : 'availability-event-error'}`;
-    event.title = [
-      result.source === 'manual' ? '手动检测' : '',
-      result.success ? '成功' : (result.statusCode ? `HTTP ${result.statusCode}` : '失败'),
-      result.model || '',
-      result.latencyMs === null ? '' : formatMs(result.latencyMs),
-      result.checkedAt ? formatTime(result.checkedAt) : '',
-      result.message || '',
-    ].filter(Boolean).join(' · ');
-    strip.append(event);
-  }
   wrapper.append(heading, summary);
   if (channel.cooldowns > 0) {
     const cooldown = document.createElement('span');
@@ -574,7 +857,7 @@ function channelQuality(channel) {
     cooldown.title = COOLDOWN_HINT;
     wrapper.append(cooldown);
   }
-  wrapper.append(strip);
+  wrapper.append(createProbeHistory(channel, formatMs));
   return wrapper;
 }
 
@@ -1216,14 +1499,23 @@ function channelActions(channel) {
     summary.setAttribute('aria-label', `${channel.name} 更多操作`);
     const menu = document.createElement('div');
     menu.className = 'channel-more-menu';
+    const pause = document.createElement('button'); pause.type = 'button'; pause.className = 'text-button';
+    pause.textContent = channel.probePaused ? '恢复自动探活' : '停止自动探活';
+    pause.addEventListener('click', () => { more.open = false; setChannelProbePaused(channel, pause); });
+    menu.append(pause);
     for (const role of channel.poolRoles || []) {
       const health = channel.runtimeHealthByPool?.find((item) => item.poolId === role.poolId);
       const pending = state.gatewayHealthPending.has(JSON.stringify([channel.id, role.poolId]));
       const probe = document.createElement('button'); probe.type = 'button'; probe.className = 'text-button';
-      probe.textContent = `检测 ${role.routingPool}`;
+      probe.textContent = `模型检测 · ${role.routingPool}`;
       // A re-render while a probe is running (periodic refresh) must keep the busy state, not offer a second click.
       if (state.gatewayProbing.has(JSON.stringify([channel.id, role.poolId]))) { probe.disabled = true; probe.textContent = '检测中…'; }
-      probe.addEventListener('click', () => { more.open = false; probeGatewayChannel(channel, role.poolId, probe); });
+      probe.addEventListener('click', () => {
+        more.open = false;
+        openModelTestDialog({ host: document.body, channel, poolId: role.poolId, poolName: role.routingPool, trigger: probe,
+          duration: probeDuration, failureReason: probeFailureReason,
+          runTest: (modelId, button) => probeGatewayChannel(channel, role.poolId, button, modelId) });
+      });
       menu.append(probe);
       if (!['exhausted', 'auth_invalid'].includes(health?.state) && !pending) continue;
       const reason = document.createElement('span'); reason.className = 'muted';
@@ -1280,12 +1572,42 @@ function channelGroupRow(pool, channels) {
   row.dataset.pool = pool;
   const td = document.createElement('td');
   td.colSpan = 8;
+  const personas = groupPersonas(pool, channels, (model) => modelProviderOf({ models: [model] }));
+  row.setAttribute('style', `--group-color: var(--${personas[0].token})`);
+  const heading = document.createElement('div');
+  heading.className = 'channel-group-heading';
+  const avatars = document.createElement('span');
+  avatars.className = 'persona-stack';
+  avatars.setAttribute('role', 'img');
+  avatars.setAttribute('aria-label', personas.map((persona) => persona.label).join('、'));
+  for (const persona of personas.slice(0, 3)) avatars.append(createPersonaAvatar(document, persona.id));
+  if (personas.length > 3) {
+    const more = document.createElement('span');
+    more.textContent = `+${personas.length - 3}`;
+    avatars.append(more);
+  }
   const strong = document.createElement('strong');
+  strong.className = 'group-name';
   strong.textContent = pool;
   const span = document.createElement('span');
+  span.className = 'group-count';
   const enabledCount = channels.filter((channel) => channel.enabled).length;
   span.textContent = `${channels.length} 个渠道 · ${enabledCount} 启用`;
-  td.append(strong, span);
+  const health = document.createElement('span');
+  health.className = 'group-health-strip';
+  health.setAttribute('role', 'group');
+  health.setAttribute('aria-label', '当前自动探活状态，每格代表一个渠道');
+  for (const channel of channels) {
+    const dot = document.createElement('span');
+    dot.className = 'group-health-dot';
+    dot.dataset.state = probeStateOf(channel);
+    dot.title = `${channel.name}：${probeStateLabels[dot.dataset.state]}`;
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', dot.title);
+    health.append(dot);
+  }
+  heading.append(avatars, strong, span, health);
+  td.append(heading);
   row.append(td);
   return row;
 }
@@ -1298,7 +1620,7 @@ function renderChannels() {
     elements.channelBody.append(channelGroupRow(pool, groupChannels));
     for (const channel of groupChannels) {
       const row = document.createElement('tr');
-      row.className = 'channel-row';
+      row.className = `channel-row${channel === groupChannels.at(-1) ? ' is-group-end' : ''}`;
       applyChannelColor(row, channel.id, providerFamilyOf(channel));
       row.append(
         cell(channelIdentity(channel), 'channel-main'),
@@ -1313,6 +1635,9 @@ function renderChannels() {
       elements.channelBody.append(row);
     }
   }
+  renderedProbeStates.clear();
+  for (const channel of channels) renderedProbeStates.set(String(channel.id), probeStateOf(channel));
+  syncProbeHistory(channels);
   elements.channelEmpty.hidden = channels.length > 0;
   const autoCount = channels.filter((item) => item.costSync?.mode === 'auto').length;
   const walletCount = channels.filter((item) => item.wallet?.status === 'ok').length;
@@ -1371,8 +1696,7 @@ function renderModels() {
   elements.modelTotal.textContent = allUnpriced ? '未定价' : formatCost(totalCost);
   elements.modelTotal.classList.toggle('is-unpriced', allUnpriced);
   elements.modelTotal.title = allUnpriced ? '本周期全部请求缺少价格或渠道倍率，成本未知' : totalIsLowerBound ? '存在部分或未定价请求，当前仅汇总可确认的成本' : '仅统计经墨台的请求，按价格与倍率预估；模型测试单独统计';
-  let rowIndex = 0;
-  for (const model of rows) {
+  for (const [rowIndex, model] of rows.entries()) {
     const row = document.createElement('div');
     const hasChannelIdentity = model.channelId !== undefined;
     row.className = `model-row${hasChannelIdentity ? ' channel-distribution-row' : ''}`;
@@ -1385,7 +1709,6 @@ function renderModels() {
     track.className = 'model-track';
     track.style.setProperty('--model-share', `${Math.max(2, shareOf(model) / maxCost * 100)}%`);
     row.style.setProperty('--row-index', String(rowIndex));
-    rowIndex += 1;
     const amount = document.createElement('span');
     amount.className = 'model-amount';
     amount.textContent = isUnpriced(model) ? '未定价' : formatCost(model.estimatedCost);
@@ -1616,6 +1939,12 @@ function trendPointerLeave() {
   elements.trendChart.querySelector('.trend-overlay')?.classList.remove('is-active');
 }
 
+function requestProtocolLabel(protocol) {
+  const labels = { responses: 'Responses', chat_completions: 'Chat Completions', messages: 'Messages',
+    gemini_generate_content: 'Gemini', count_tokens: 'Count Tokens' };
+  return Object.hasOwn(labels, protocol) ? labels[protocol] : '未知';
+}
+
 function routeNode(log) {
   const wrapper = document.createElement('div');
   wrapper.className = `route-cell route-family-${log.providerFamily || 'unknown'}`;
@@ -1631,7 +1960,7 @@ function routeNode(log) {
   // 探活请求照 New API 标成"模型测试"，不显示内部调用方 internal-probe。
   const caller = log.isModelTest ? '模型测试' : callerName(log.tokenName);
   if (log.kind === 'error') {
-    small.textContent = [isClientCancelled(log) ? '客户端断开' : `${log.statusCode ? `HTTP ${log.statusCode}` : '失败'} · 上游错误`, log.isModelTest ? caller : ''].filter(Boolean).join(' · ');
+    small.textContent = [requestErrorStatus(log), isClientCancelled(log) ? '' : '上游错误', log.isModelTest ? caller : ''].filter(Boolean).join(' · ');
     small.classList.add('request-error-label');
   } else {
     small.textContent = log.channelRoute.length > 1 ? log.channelRoute.join(' → ') : [log.stream ? '流式' : '非流式', caller].filter(Boolean).join(' · ');
@@ -1707,10 +2036,9 @@ function tokenGrid(log) {
     const wrapper = document.createElement('div');
     wrapper.className = 'request-error-content';
     const status = document.createElement('strong');
-    const cancelled = isClientCancelled(log);
-    status.textContent = cancelled ? '客户端断开' : log.statusCode ? `HTTP ${log.statusCode}` : '上游错误';
+    status.textContent = requestErrorStatus(log);
     const message = document.createElement('span');
-    message.textContent = cancelled ? '客户端在响应完成前断开了连接' : log.errorMessage || '请求失败';
+    message.textContent = requestErrorMessage(log);
     message.title = message.textContent;
     wrapper.append(status, message);
     return wrapper;
@@ -1811,10 +2139,13 @@ function renderRequests() {
               : '未定价：当前请求缺少可用的价格或渠道倍率'
           : `完整价格重算${source}`;
     }
+    const protocol = cell(requestProtocolLabel(log.protocol), 'request-protocol');
+    protocol.title = log.protocol ? '客户端调用网关时使用的 API 协议，不代表上游内部转换协议' : '该日志未记录协议，不按模型或渠道推测';
     row.append(
       cell(requestDetailButton(log), 'time-cell request-time'),
       cell(routeNode(log), 'request-route'),
-      cell(log.model, 'model-cell request-model'),
+      cell(modelPersonaLabel(log.model, log.providerFamily), 'model-cell request-model'),
+      protocol,
       cell(reasoningNode(log), 'request-reasoning'),
       cell(tokenGrid(log), 'request-tokens'),
       cost,
@@ -1896,13 +2227,14 @@ function requestDetailFields(log) {
   const costStatusLabels = { complete: '完整', partial: '部分', unknown: '未定价' };
   return [
     ['时间', formatTime(log.createdAt) || unknown],
-    ['结果', isClientCancelled(log) ? '客户端断开' : failed ? `失败${log.statusCode ? ` · HTTP ${log.statusCode}` : ''}` : '成功'],
+    ['结果', isClientCancelled(log) ? requestErrorStatus(log) : failed ? `失败${log.statusCode ? ` · HTTP ${log.statusCode}` : ''}` : '成功'],
     ['渠道', known(log.channelName)],
     ['路径', Array.isArray(log.channelRoute) && log.channelRoute.length > 1 ? log.channelRoute.join(' → ') : known(log.channelName)],
     ['API 密钥', log.isModelTest ? '模型测试' : known(log.tokenName)],
     ['模型', known(log.model)],
+    ['协议', requestProtocolLabel(log.protocol)],
     ['推理强度', known(log.reasoningEffort)],
-    ['传输', failed ? unknown : (log.stream ? '流式' : '非流式')],
+    ['传输', log.stream === undefined ? unknown : (log.stream ? '流式' : '非流式')],
     ['自动切换', log.failover ? '是（同一请求换渠道）' : log.cooldownTriggered ? '触发冷却（之后 60 秒新请求走备用渠道）' : '否'],
     ['输入 Token', failed ? unknown : tokens(log.inputTokens)],
     ['输出 Token', failed ? unknown : tokens(log.outputTokens)],
@@ -1914,7 +2246,7 @@ function requestDetailFields(log) {
     ['首字延迟', log.stream ? known(formatMs(log.ttftMs)) : unknown, latencyTiers(log).ttft],
     ['总耗时', known(formatMs(log.durationMs)), latencyTiers(log).duration],
     ['输出 TPS', rate],
-    ['错误摘要', isClientCancelled(log) ? '客户端断开' : failed ? known(log.errorMessage) : unknown],
+    ['错误摘要', failed ? requestErrorMessage(log) : unknown],
   ];
 }
 
@@ -1942,7 +2274,7 @@ function openRequestDetail(log, trigger = null) {
     if (tier) description.classList.add(`latency-${tier}`);
     if (value === '未知') description.classList.add('detail-unknown');
     if (label === '结果') {
-      description.classList.add(value === '成功' ? 'detail-status-ok' : value === '客户端断开' ? 'detail-status-warn' : 'detail-status-error');
+      description.classList.add(value === '成功' ? 'detail-status-ok' : value === '连接中断' ? 'detail-status-warn' : 'detail-status-error');
     } else if (label === '错误摘要' && isError && value !== '未知') {
       term.classList.add('detail-error-term');
       description.classList.add('detail-error-box');
@@ -1966,14 +2298,13 @@ function syncFilters() {
   elements.poolFilter.value = currentPool;
   elements.channelFilter.replaceChildren(new Option('全部渠道', ''));
   elements.modelFilter.replaceChildren(new Option('全部模型', ''));
-  for (const channel of state.overview?.channels || []) elements.channelFilter.add(new Option(channel.name, channel.id));
-  const models = new Set([
-    ...(state.overview?.models || []).map((model) => model.model),
-    ...(state.overview?.requestModels || []),
-  ].filter(Boolean));
-  for (const model of [...models].sort()) elements.modelFilter.add(new Option(model, model));
-  elements.channelFilter.value = currentChannel;
-  elements.modelFilter.value = currentModel;
+  const fallback = !state.requestDay && state.renderedPeriodKey === state.periodKey ? state.overview : null;
+  const channels = state.requestPageData?.requestChannels ?? fallback?.requestChannels ?? [];
+  const models = state.requestPageData?.requestModels ?? fallback?.requestModels ?? [];
+  for (const channel of channels) elements.channelFilter.add(new Option(channel.name, channel.id));
+  for (const model of models) elements.modelFilter.add(new Option(model, model));
+  elements.channelFilter.value = channels.some(({ id }) => id === currentChannel) ? currentChannel : '';
+  elements.modelFilter.value = models.includes(currentModel) ? currentModel : '';
 }
 
 function renderMetrics() {
@@ -2128,6 +2459,7 @@ function showPage(name) {
   }
   document.body.dataset.page = name;
   state.page = name;
+  starState.map?.start();
   state.pageVisited.add(name);
   renderPage(name);
   if (name === 'channels') void refreshGatewayHealth();
@@ -2228,6 +2560,7 @@ async function loadRequests({ fresh = false, quiet = true, page = state.requestP
   }
   const token = ++state.requestToken;
   const requestedPeriodKey = state.periodKey;
+  const requestedRequestDay = state.requestDay;
   const scrollY = preserveScroll ? window.scrollY : null;
   const paginationTop = preserveScroll ? elements.requestPagination.getBoundingClientRect().top : null;
   if (fresh) {
@@ -2236,6 +2569,7 @@ async function loadRequests({ fresh = false, quiet = true, page = state.requestP
   }
   try {
     const query = periodQuery(requestedPeriodKey);
+    if (requestedRequestDay) { query.delete('period'); query.delete('hours'); query.set('day', requestedRequestDay); }
     query.set('page', String(page));
     const channel = elements.channelFilter.value;
     const model = elements.modelFilter.value;
@@ -2249,7 +2583,7 @@ async function loadRequests({ fresh = false, quiet = true, page = state.requestP
     if (stream) query.set('stream', stream);
     if (fresh) query.set('fresh', '1');
     if (state.gatewayMode === 'gateway') {
-      const signature = JSON.stringify([requestedPeriodKey, channel, pool, model, status, stream]);
+      const signature = JSON.stringify([requestedPeriodKey, requestedRequestDay, channel, pool, model, status, stream]);
       if (fresh || signature !== state.requestCursorQuery) {
         const filtersChanged = signature !== state.requestCursorQuery;
         state.requestPage = 1;
@@ -2271,9 +2605,10 @@ async function loadRequests({ fresh = false, quiet = true, page = state.requestP
       query.set('page', String(state.requestPageData?.pageCount || 1));
     }
     const data = await api(`/api/requests?${query}`);
-    if (token !== state.requestToken || state.periodKey !== requestedPeriodKey) return;
+    if (token !== state.requestToken || state.periodKey !== requestedPeriodKey || state.requestDay !== requestedRequestDay) return;
     state.requestPageData = data;
     state.requestPage = data.page;
+    if (state.page === 'requests' && data.requestChannels) syncFilters();
     // summary 只出现在网关模式第一页；翻页响应没有这个字段，保留已有合计。旧 New API 模式整块隐藏。
     if (data.mode !== 'gateway') state.requestSummary = null;
     else if (data.summary) state.requestSummary = data.summary;
@@ -2303,7 +2638,7 @@ async function loadRequests({ fresh = false, quiet = true, page = state.requestP
       showToast('New API 日志暂时限流，已显示最近一次读取结果', 'error');
     }
   } catch (error) {
-    if (token !== state.requestToken || state.periodKey !== requestedPeriodKey) return;
+    if (token !== state.requestToken || state.periodKey !== requestedPeriodKey || state.requestDay !== requestedRequestDay) return;
     if (error.status === 429) state.requestRateLimitedUntil = Date.now() + 60_000;
     if (state.requestSummaryLoading) { state.requestSummaryLoading = false; renderRequestSummary(); }
     if (!quiet) showToast(error.status === 429 ? '最近请求读取过于频繁，请稍后再试' : error.message, 'error');
@@ -2709,6 +3044,18 @@ function probeDuration(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.max(1, Math.round(ms))} 毫秒`;
 }
 
+async function setChannelProbePaused(channel, button) {
+  button.disabled = true;
+  try {
+    await api(`/api/channels/${encodeURIComponent(channel.id)}/probe-settings`, {
+      method: 'POST', body: JSON.stringify({ paused: !channel.probePaused })
+    });
+    showToast(channel.probePaused ? '自动探活已恢复，将按设定周期执行' : '自动探活已停止；不影响正常转发或手动检测');
+    await refresh({ quiet: true, force: true });
+  } catch (error) { showToast(`探活设置保存失败：${error.message}`, 'error'); }
+  finally { if (button.isConnected) button.disabled = false; }
+}
+
 function probeFailureReason(result) {
   const names = { connect_failed: '连接上游失败', upstream_timeout: '上游响应超时', upstream_5xx: '上游服务错误', rate_limited: '上游限流',
     funds_exhausted: '上游余额不足', auth_invalid: '凭据被上游拒绝', invalid_request: '上游拒绝了请求', unsupported_model: '上游不支持该模型',
@@ -2721,10 +3068,10 @@ function probeFailureReason(result) {
 
 // Manual probe, like New API's channel test: the button shows a busy state, the console waits for the real outcome
 // (the core only answers "accepted"), and the toast says how long it took. The result is also in the channel's probe history.
-async function probeGatewayChannel(channel, poolId, button) {
-  if (!(channel.poolIds || [channel.poolId]).includes(poolId)) return;
+async function probeGatewayChannel(channel, poolId, button, modelId) {
+  if (!(channel.poolIds || [channel.poolId]).includes(poolId)) return { state: 'error', message: '渠道不属于所选分组' };
   const key = JSON.stringify([channel.id, poolId]);
-  if (state.gatewayProbing.has(key)) return;
+  if (state.gatewayProbing.has(key)) return { state: 'error', message: '该分组已有检测在进行，请等待完成' };
   state.gatewayProbing.add(key);
   const idleLabel = button.textContent;
   button.disabled = true; button.textContent = '检测中…';
@@ -2736,7 +3083,7 @@ async function probeGatewayChannel(channel, poolId, button) {
   };
   try {
     const result = await api(`/api/channels/${encodeURIComponent(channel.id)}/test`,
-      { method: 'POST', body: JSON.stringify({ poolId, wait: true }), signal: AbortSignal.timeout(75_000) });
+      { method: 'POST', body: JSON.stringify({ poolId, wait: true, ...(modelId === undefined ? {} : { modelId }) }), signal: AbortSignal.timeout(75_000) });
     release();
     if (result.state === 'completed' && result.success) {
       showToast(`${label} 检测成功，耗时 ${probeDuration(result.latencyMs ?? result.waitedMs)} · ${result.model} · ${result.protocol}`, 'normal', 5000);
@@ -2748,10 +3095,12 @@ async function probeGatewayChannel(channel, poolId, button) {
       showToast(`${label} 检测已提交，结果稍后会出现在探活记录里`);
     }
     await refresh({ quiet: true, force: true });
+    return result;
   } catch (error) {
     release();
     const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
     showToast(timedOut ? `${label} 检测超时，结果稍后会出现在探活记录里` : `${label} 检测失败：${error.message}`, 'error', 8000);
+    return { state: 'error', message: timedOut ? '等待超时，稍后查看探活记录' : error.message };
   }
 }
 
@@ -2961,11 +3310,19 @@ async function createChannel(event) {
 
 for (const button of document.querySelectorAll('[data-period]')) {
   button.addEventListener('click', () => {
-    if (state.periodKey === button.dataset.period) return;
+    const periodUnchanged = state.periodKey === button.dataset.period;
+    if (periodUnchanged && !state.requestDay) return;
     state.periodKey = button.dataset.period;
+    state.requestDay = '';
+    elements.requestDayFilter.value = '';
+    elements.channelFilter.value = '';
+    elements.modelFilter.value = '';
     state.hours = periodDefinition(state.periodKey).hours;
     state.requestPageData = null;
     state.requestPage = 1;
+    syncFilters();
+    renderActiveFilters();
+    if (periodUnchanged) { loadRequests(); return; }
     for (const item of document.querySelectorAll('[data-period]')) item.classList.toggle('active', item.dataset.period === state.periodKey);
     if (state.page === 'requests') window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     elements.overview.classList.add('is-switching');
@@ -2999,6 +3356,17 @@ for (const filter of [elements.channelFilter, elements.poolFilter, elements.mode
     loadRequests();
   });
 }
+elements.requestDayFilter.addEventListener('change', () => {
+  state.requestDay = elements.requestDayFilter.value;
+  elements.channelFilter.value = '';
+  elements.modelFilter.value = '';
+  state.requestPage = 1;
+  state.requestPageData = null;
+  syncFilters();
+  renderActiveFilters();
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  loadRequests();
+});
 
 // 手机筛选面板里的周期按钮：从周期条克隆（周期条是唯一来源），点击转给原按钮，选中态由上面的处理统一同步。
 function mountSheetPeriods() {
@@ -3125,11 +3493,7 @@ for (const [index, tab] of settingsPageTabs.entries()) {
 }
 
 elements.settingsWalletRefresh.addEventListener('click', refreshAllWallets);
-$('#settings-reduce-motion').addEventListener('change', (event) => {
-  // 仅内存：减少动态偏好持久化留待后续切片，刷新后恢复。
-  if (event.target.checked) document.documentElement.dataset.motion = 'reduce';
-  else delete document.documentElement.dataset.motion;
-});
+$('#settings-enable-effects').addEventListener('change', (event) => setEffectsEnabled(event.target.checked));
 $('#close-request-detail').addEventListener('click', () => elements.requestDetailDialog.close());
 elements.requestDetailDialog.addEventListener('click', (event) => {
   if (event.target === elements.requestDetailDialog) elements.requestDetailDialog.close();
@@ -3215,11 +3579,59 @@ elements.channelSettingsDialog.addEventListener('click', (event) => {
 $('#fetch-models-button').addEventListener('click', fetchUpstreamModels);
 $('#channel-form').addEventListener('submit', createChannel);
 
-// ---- 动态效果：减少动态、数字滚动、缓存命中率仪表、指标卡倾斜 ----
+// ---- 默认轻量；装饰特效按浏览器选择开启，系统减少动态优先 ----
 const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 function motionReduced() {
   return Boolean(reducedMotionQuery?.matches) || document.documentElement.dataset.motion === 'reduce';
+}
+
+function effectsEnabled() {
+  return document.documentElement.dataset.effects === 'on' && !motionReduced();
+}
+
+function syncEffects() {
+  if (!effectsEnabled() || document.hidden) {
+    for (const element of document.querySelectorAll('.metric strong')) finishNumberRoll(element);
+  }
+  starState.map?.stop();
+  starState.map?.start();
+}
+
+function setEffectsEnabled(enabled) {
+  if (enabled) document.documentElement.dataset.effects = 'on';
+  else delete document.documentElement.dataset.effects;
+  $('#settings-enable-effects').checked = enabled;
+  try { window.localStorage.setItem('motai-effects', enabled ? 'on' : 'off'); } catch {}
+  syncEffects();
+}
+
+function initEffectsSetting() {
+  let enabled = false;
+  try { enabled = window.localStorage.getItem('motai-effects') === 'on'; } catch {}
+  if (enabled) document.documentElement.dataset.effects = 'on';
+  $('#settings-enable-effects').checked = enabled;
+  reducedMotionQuery?.addEventListener?.('change', syncEffects);
+  document.addEventListener('visibilitychange', syncEffects);
+}
+
+function animatePersonaTap(event) {
+  const avatar = event.target.closest?.('.duty-seat')?.querySelector('.persona-avatar')
+    || event.target.closest?.('.persona-avatar');
+  if (!avatar || avatar.matches('.persona-portrait') || motionReduced() || !avatar.animate) return;
+  for (const animation of avatar.getAnimations()) animation.cancel();
+  avatar.classList.add('persona-tapping');
+  const animation = avatar.animate([
+    { transform: 'rotate(0deg) scale(.94)' },
+    { transform: 'rotate(-4deg) scale(1.05)', offset: .55 },
+    { transform: window.getComputedStyle(avatar).transform },
+  ], { duration: 320, easing: 'ease-out', iterations: 1 });
+  avatar._personaTap = animation;
+  animation.onfinish = animation.oncancel = () => {
+    if (avatar._personaTap !== animation) return;
+    avatar.classList.remove('persona-tapping');
+    delete avatar._personaTap;
+  };
 }
 
 // 概览大额汇总（≥ 1 元）双阶小数排版：保留 2 位主显金额，第 3 位起降阶弱化；小于 1 元的小额保持全亮展示，不改变 textContent 原值。
@@ -3235,20 +3647,27 @@ function applyMoneySplit(element) {
   element.replaceChildren(match[1], frac);
 }
 
-// 只在文本真的变化时滚动（约 600ms，ease-out）；轮询数据不变不重播。
+function finishNumberRoll(element) {
+  if (element._rollFrame) window.cancelAnimationFrame(element._rollFrame);
+  element._rollFrame = 0;
+  if (element._rollFinal !== undefined) {
+    element.textContent = element._rollFinal;
+    delete element._rollFinal;
+  }
+  if (element.id === 'metric-cost') applyMoneySplit(element);
+}
+
+// 只在已开启特效且数值变化时滚动，关闭或隐藏立即落到最终值。
 function rollNumber(element) {
   const finalText = element.textContent;
-  const isMoneyMetric = element.id === 'metric-cost';
-  if (element.dataset.rolled === finalText) {
-    if (isMoneyMetric) applyMoneySplit(element);
-    return;
-  }
   const previousText = element.dataset.rolled;
-  element.dataset.rolled = finalText;
   if (element._rollFrame) window.cancelAnimationFrame(element._rollFrame);
+  element._rollFrame = 0;
+  delete element._rollFinal;
+  element.dataset.rolled = finalText;
   const match = /-?\d[\d,]*(?:\.(\d+))?/.exec(finalText);
-  if (motionReduced() || document.hidden || !match || finalText.includes('/')) {
-    if (isMoneyMetric) applyMoneySplit(element);
+  if (previousText === finalText || !effectsEnabled() || document.hidden || !match || finalText.includes('/')) {
+    finishNumberRoll(element);
     return;
   }
   const target = Number(match[0].replace(/,/g, ''));
@@ -3257,22 +3676,21 @@ function rollNumber(element) {
   const before = previousText && /-?\d[\d,]*(?:\.\d+)?/.exec(previousText);
   const start = before ? Number(before[0].replace(/,/g, '')) : 0;
   if (!Number.isFinite(target) || start === target) {
-    if (isMoneyMetric) applyMoneySplit(element);
+    finishNumberRoll(element);
     return;
   }
   const prefix = finalText.slice(0, match.index);
   const suffix = finalText.slice(match.index + match[0].length);
   const began = performance.now();
+  element._rollFinal = finalText;
   const step = (now) => {
+    if (!effectsEnabled() || document.hidden) { finishNumberRoll(element); return; }
     const progress = Math.min(1, (now - began) / 600);
+    if (progress >= 1) { finishNumberRoll(element); return; }
     const value = start + (target - start) * (1 - (1 - progress) ** 3);
     const shown = value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: grouped });
     element.textContent = `${prefix}${shown}${suffix}`;
-    element._rollFrame = progress < 1 ? window.requestAnimationFrame(step) : 0;
-    if (progress >= 1) {
-      element.textContent = finalText;
-      if (isMoneyMetric) applyMoneySplit(element);
-    }
+    element._rollFrame = window.requestAnimationFrame(step);
   };
   element._rollFrame = window.requestAnimationFrame(step);
 }
@@ -3286,19 +3704,6 @@ function updateGauge() {
   gauge.style.setProperty('--gauge-rate', String(Math.min(1, Math.max(0, rate))));
   gauge.querySelector('.gauge-text').textContent = `${Math.round(rate * 100)}%`;
   gauge.setAttribute('aria-label', `缓存命中率 ${formatCacheRate(rate)}`);
-}
-
-// 指标卡克制悬停态：遵循减少动态开关，不再做夸张的 3D 倾斜与白光斑。
-function tiltCard(event) {
-  const card = event.target.closest?.('.metric');
-  if (!card || event.pointerType !== 'mouse' || motionReduced()) return;
-  card.classList.add('is-tilted');
-}
-
-function untiltCards(event) {
-  const card = event.target.closest?.('.metric');
-  if (!card) return;
-  card.classList.remove('is-tilted');
 }
 
 // ---- 请求页筛选：手机底部抽屉 + 已生效筛选标签 ----
@@ -3327,6 +3732,16 @@ function renderActiveFilters() {
     });
     holder.append(chip);
   }
+  if (elements.requestDayFilter.value) {
+    active += 1;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'filter-chip';
+    chip.textContent = `日期：${elements.requestDayFilter.value} ×`;
+    chip.setAttribute('aria-label', '移除日期筛选');
+    chip.addEventListener('click', () => { elements.requestDayFilter.value = ''; elements.requestDayFilter.dispatchEvent(new Event('change')); });
+    holder.append(chip);
+  }
   count.hidden = active === 0;
   count.textContent = String(active);
   if (reset) reset.hidden = active === 0;
@@ -3334,6 +3749,10 @@ function renderActiveFilters() {
 
 $('#request-filter-reset')?.addEventListener('click', () => {
   for (const [select] of filterControls) select.value = '';
+  state.requestDay = '';
+  elements.requestDayFilter.value = '';
+  state.requestPageData = null;
+  syncFilters();
   state.requestPage = 1;
   renderActiveFilters();
   window.scrollTo({ top: 0, behavior: motionReduced() ? 'instant' : 'smooth' });
@@ -3372,7 +3791,7 @@ document.addEventListener('keydown', (event) => {
 });
 for (const [select] of filterControls) select.addEventListener('change', renderActiveFilters);
 
-// 渲染完一页之后的统一后处理：数字滚动、金额双阶小数、仪表、筛选标签、星图。
+// 渲染完一页之后的统一后处理：金额双阶小数、仪表、筛选标签、星图。
 function afterRender(name) {
   document.body.dataset.loaded = 'true';
   syncPeriodContext(name);
@@ -3387,8 +3806,7 @@ function afterRender(name) {
   }
 }
 
-document.querySelector('.metric-matrix')?.addEventListener('pointermove', tiltCard);
-document.querySelector('.metric-matrix')?.addEventListener('pointerout', untiltCards);
+document.addEventListener('click', animatePersonaTap);
 elements.trendChart.addEventListener('pointermove', trendPointer);
 elements.trendChart.addEventListener('pointerleave', trendPointerLeave);
 
@@ -3442,11 +3860,15 @@ function createStarMap(env) {
   const ctx = env.ctx;
   const view = { yaw: 0.4, pitch: 0.55, width: 0, height: 0, dpr: 1 };
   let model = { pools: [], maxRequests: 1, maxPoolRequests: 1, maxCost: 0, totalRequests: 0 };
-  let particles = [];
   let hits = [];
   let hover = null;
+  let dirty = true;
   let frameId = 0;
+  let lastT = 0;
+  let lastAnimated = false;
+  let particles = null;
   let drag = null;
+  let highlightedPools = new Set();
 
   function project(x, y, z, ringR) {
     const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw);
@@ -3458,21 +3880,18 @@ function createStarMap(env) {
   }
 
   function shouldRun() {
-    return !env.reduced() && env.isVisible() && env.isActive();
+    return env.enabled() && env.isVisible() && env.isActive() && model.pools.length > 0;
   }
 
-  let lastT = 0;
-
-  // 池节点排在倾斜轨道环上随时间自转；渠道是池节点的卫星。
+  // 轻量模式固定轨道；开启特效后恢复原有自转。
   function layout(t) {
     const ringR = Math.max(60, Math.min(view.width * 0.34, view.height * 0.55));
-    const spin = t * 0.00006;
     const count = model.pools.length;
     const items = [];
     const lines = [];
     const core = project(0, 0, 0, ringR);
     model.pools.forEach((pool, i) => {
-      const a = (i / count) * Math.PI * 2 + spin;
+      const a = (i / count) * Math.PI * 2 + t * 0.00006;
       const px = Math.cos(a) * ringR, pz = Math.sin(a) * ringR;
       pool.pos = { x: px, y: 0, z: pz };
       const p = project(px, 0, pz, ringR);
@@ -3492,8 +3911,22 @@ function createStarMap(env) {
     return { ringR, core, items, lines };
   }
 
-  // 粒子沿 核心 → 池 → 渠道 流动；绿色粒子的比例 = 该渠道成本占最大渠道成本的比例。
   function drawParticles(t, ringR) {
+    if (!particles) {
+      particles = [];
+      const cap = Math.min(env.particleCap(), Math.max(0, model.totalRequests));
+      let serial = 0;
+      for (const pool of model.pools) {
+        for (const channel of pool.channels) {
+          const amount = channel.requests > 0 ? Math.max(1, Math.round(channel.requests / model.totalRequests * cap)) : 0;
+          const copperShare = channel.costKnown && model.maxCost > 0 ? channel.cost / model.maxCost : 0;
+          for (let i = 0; i < amount && particles.length < cap; i += 1) {
+            serial += 1;
+            particles.push({ pool, channel, phase: (serial * 0.618034) % 1, speed: 0.00005 + ((serial * 0.37) % 1) * 0.00004, copper: i / amount < copperShare });
+          }
+        }
+      }
+    }
     for (const particle of particles) {
       const p = (particle.phase + t * particle.speed) % 1;
       const from = p < 0.5 ? { x: 0, y: 0, z: 0 } : particle.pool.pos;
@@ -3507,8 +3940,11 @@ function createStarMap(env) {
     }
   }
 
-  function draw(t, animated) {
-    if (!view.width || !view.height) return;
+  function draw(t = lastT, animated = false) {
+    dirty = true;
+    if (!view.width || !view.height || !env.isVisible() || !env.isActive()) return;
+    dirty = false;
+    lastAnimated = animated;
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     ctx.clearRect(0, 0, view.width, view.height);
     hits = [];
@@ -3533,7 +3969,7 @@ function createStarMap(env) {
     if (animated) drawParticles(t, ringR);
     items.sort((left, right) => left.z - right.z);
     for (const item of items) {
-      const active = hover && hover.ref === item.ref;
+      const active = (hover && hover.ref === item.ref) || highlightedPools.has(item.kind === 'pool' ? item.ref.name : item.pool.name);
       ctx.fillStyle = item.color;
       ctx.globalAlpha = item.kind === 'channel' && item.ref.health === 'disabled' ? 0.55 : 1;
       ctx.beginPath();
@@ -3573,52 +4009,44 @@ function createStarMap(env) {
 
   function frame(now) {
     frameId = 0;
+    if (!shouldRun()) { start(); return; }
     lastT = now;
     draw(now, true);
-    if (shouldRun()) frameId = env.requestFrame(frame);
+    frameId = env.requestFrame(frame);
   }
 
   function start() {
-    if (frameId) return;
-    if (!shouldRun()) { draw(lastT, false); return; }
-    frameId = env.requestFrame(frame);
+    if (!shouldRun()) {
+      stop();
+      if (dirty) draw();
+      return;
+    }
+    if (!frameId) frameId = env.requestFrame(frame);
   }
 
   function stop() {
     if (frameId) env.cancelFrame(frameId);
     frameId = 0;
+    if (lastAnimated) dirty = true;
   }
 
   function setModel(next) {
     model = next;
-    particles = [];
-    const cap = Math.min(env.particleCap(), Math.max(0, model.totalRequests));
-    if (model.totalRequests > 0 && cap > 0) {
-      let serial = 0;
-      for (const pool of model.pools) {
-        for (const channel of pool.channels) {
-          const share = channel.requests / model.totalRequests;
-          const amount = channel.requests > 0 ? Math.max(1, Math.round(share * cap)) : 0;
-          const copperShare = channel.costKnown && model.maxCost > 0 ? channel.cost / model.maxCost : 0;
-          for (let i = 0; i < amount && particles.length < cap; i += 1) {
-            serial += 1;
-            particles.push({ pool, channel, phase: (serial * 0.618034) % 1, speed: 0.00005 + ((serial * 0.37) % 1) * 0.00004, copper: i / amount < copperShare });
-          }
-        }
-      }
-    }
-    if (!frameId) draw(lastT, false);
+    particles = null;
+    draw();
   }
 
   function resize() {
     const size = env.size();
     if (!size.width || !size.height) return;
+    const dpr = Math.min(2, size.dpr || 1);
+    if (view.width === size.width && view.height === size.height && view.dpr === dpr) return;
     view.width = size.width;
     view.height = size.height;
-    view.dpr = Math.min(2, size.dpr || 1);
+    view.dpr = dpr;
     env.canvas.width = Math.round(size.width * view.dpr);
     env.canvas.height = Math.round(size.height * view.dpr);
-    if (!frameId) draw(lastT, false);
+    draw();
   }
 
   function pick(x, y) {
@@ -3643,7 +4071,7 @@ function createStarMap(env) {
       view.pitch = Math.min(1.2, Math.max(0.1, view.pitch + (y - drag.y) * 0.008));
       drag.x = x;
       drag.y = y;
-      if (!frameId) draw(lastT, false);
+      draw();
       return;
     }
     const hit = pick(x, y);
@@ -3651,7 +4079,7 @@ function createStarMap(env) {
     hover = hit;
     if (hit) env.showTip(tipText(hit), hit.sx, hit.sy - hit.r);
     else env.hideTip();
-    if (changed && !frameId) draw(lastT, false);
+    if (changed) draw();
   }
 
   function pointerDown(x, y) { drag = { x, y, moved: 0 }; }
@@ -3666,15 +4094,92 @@ function createStarMap(env) {
 
   function pointerLeave() {
     drag = null;
+    const hadHover = Boolean(hover);
     hover = null;
     env.hideTip();
-    if (!frameId) draw(lastT, false);
+    if (hadHover) draw();
   }
 
-  return { setModel, resize, start, stop, pointerMove, pointerDown, pointerUp, pointerLeave, isRunning: () => frameId !== 0, view };
+  function setHighlightedPools(names) {
+    highlightedPools = new Set(names);
+    draw();
+  }
+
+  return { setModel, setHighlightedPools, resize, start, stop, pointerMove, pointerDown, pointerUp, pointerLeave, isRunning: () => frameId !== 0, view };
 }
 
 const starState = { map: null, visible: true };
+const dutyState = { selected: null, entries: [] };
+
+function dutyEntries(channels) {
+  return PERSONAS.map((persona) => {
+    const members = channels.filter((channel) => groupPersonas(channel.routingPool || modelProviderOf(channel), [channel],
+      (model) => modelProviderOf({ models: [model] })).some(({ id }) => id === persona.id));
+    return { ...persona, channels: members, pools: [...new Set(members.map((channel) => channel.routingPool || channel.type || '其他'))] };
+  }).filter((entry) => entry.channels.length);
+}
+
+function renderDutyDetail() {
+  const detail = $('#duty-persona');
+  const roster = $('#duty-roster');
+  const entry = dutyState.entries.find(({ id }) => id === dutyState.selected);
+  const trigger = [...roster.children].find((button) => button.dataset.persona === dutyState.selected);
+  for (const button of roster.children) button.setAttribute('aria-pressed', String(button === trigger && Boolean(entry)));
+  detail.hidden = !entry;
+  if (entry) {
+    if (detail.dataset.persona !== entry.id) {
+      detail.dataset.persona = entry.id;
+      detail.setAttribute('style', `--persona-color: var(--${entry.token})`);
+      const copy = document.createElement('div');
+      copy.className = 'duty-persona-copy';
+      const title = document.createElement('h3');
+      title.textContent = entry.label;
+      copy.append(title, document.createElement('p'));
+      detail.replaceChildren(createPersonaAvatar(document, entry.id, { portrait: true }), copy);
+    }
+    const status = `${entry.channels.length} 个渠道 · ${entry.channels.filter((channel) => channel.enabled).length} 启用`;
+    const description = detail.querySelector('p');
+    if (description.textContent !== status) description.textContent = status;
+  }
+  starState.map?.setHighlightedPools(entry?.pools || []);
+}
+
+function renderDutyRoster(channels) {
+  const roster = $('#duty-roster');
+  dutyState.entries = dutyEntries(channels);
+  const signature = dutyState.entries.map(({ id }) => id).join(',');
+  if (roster.dataset.families !== signature) {
+    const focused = roster.contains(document.activeElement) ? document.activeElement.closest('.duty-seat')?.dataset.persona : null;
+    roster.replaceChildren(...dutyState.entries.map((entry) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'duty-seat';
+      button.dataset.persona = entry.id;
+      button.setAttribute('style', `--persona-color: var(--${entry.token})`);
+      button.setAttribute('aria-controls', 'duty-persona');
+      const label = document.createElement('span');
+      label.className = 'duty-seat-label';
+      label.textContent = entry.label;
+      const count = document.createElement('span');
+      count.className = 'duty-seat-count';
+      button.append(createPersonaAvatar(document, entry.id), label, count);
+      button.addEventListener('click', () => {
+        dutyState.selected = entry.id;
+        renderDutyDetail();
+      });
+      return button;
+    }));
+    roster.dataset.families = signature;
+    if (focused) [...roster.children].find((button) => button.dataset.persona === focused)?.focus();
+  }
+  for (const button of roster.children) {
+    const entry = dutyState.entries.find(({ id }) => id === button.dataset.persona);
+    button.querySelector('.duty-seat-count').textContent = entry.channels.length;
+    button.setAttribute('aria-label', `${entry.label} · ${entry.channels.length} 个渠道`);
+  }
+  if (!dutyState.entries.some(({ id }) => id === dutyState.selected)) dutyState.selected = dutyState.entries[0]?.id || null;
+  renderDutyDetail();
+}
 
 function goToPool(poolName) {
   window.location.hash = '#channels';
@@ -3692,20 +4197,19 @@ function ensureStarMap() {
   const stage = $('#starmap-stage');
   const tip = $('#starmap-tip');
   if (!canvas || !canvas.getContext) return null;
-  const mobile = () => window.matchMedia('(max-width: 719px)').matches;
   const local = (event) => { const box = canvas.getBoundingClientRect(); return [event.clientX - box.left, event.clientY - box.top]; };
   const map = createStarMap({
     canvas,
     ctx: canvas.getContext('2d'),
-    size: () => { const box = stage.getBoundingClientRect(); return { width: box.width, height: box.height, dpr: window.devicePixelRatio || 1 }; },
-    particleCap: () => (mobile() ? 120 : 300),
+    size: () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, dpr: window.devicePixelRatio || 1 }; },
+    particleCap: () => window.matchMedia('(max-width: 719px)').matches ? 120 : 300,
     requestFrame: (callback) => window.requestAnimationFrame(callback),
     cancelFrame: (id) => window.cancelAnimationFrame(id),
-    reduced: motionReduced,
+    enabled: effectsEnabled,
     isVisible: () => starState.visible && !document.hidden,
     isActive: () => state.page === 'overview',
     navigate: goToPool,
-    showTip: (text, x, y) => { tip.textContent = text; tip.hidden = false; tip.style.setProperty('--tip-x', `${Math.round(x)}px`); tip.style.setProperty('--tip-y', `${Math.round(y)}px`); },
+    showTip: (text, x, y) => { tip.textContent = text; tip.hidden = false; tip.style.setProperty('--tip-x', `${Math.round(x + canvas.offsetLeft)}px`); tip.style.setProperty('--tip-y', `${Math.round(y + canvas.offsetTop)}px`); },
     hideTip: () => { tip.hidden = true; },
   });
   canvas.addEventListener('pointermove', (event) => map.pointerMove(...local(event)));
@@ -3716,20 +4220,18 @@ function ensureStarMap() {
   if (typeof IntersectionObserver === 'function') {
     new IntersectionObserver((entries) => {
       starState.visible = entries.some((entry) => entry.isIntersecting);
-      if (starState.visible) { map.resize(); map.start(); } else map.stop();
+      if (starState.visible) map.resize();
+      map.start();
     }).observe(stage);
   }
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => map.resize()).observe(stage);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) map.stop(); else map.start(); });
-  const restart = () => { map.stop(); map.start(); };
-  reducedMotionQuery?.addEventListener?.('change', restart);
-  new MutationObserver(restart).observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion'] });
   starState.map = map;
   return map;
 }
 
 function updateStarMap() {
   const map = ensureStarMap();
+  renderDutyRoster(state.overview?.channels || []);
   if (!map || !state.overview) return;
   const model = buildStarModel(state.overview.channels || []);
   $('#starmap-summary').textContent = starSummary(model);
@@ -3740,6 +4242,7 @@ function updateStarMap() {
 }
 
 // ---- 价格页等距立柱：DOM 常驻，切换渠道/模型时只改 --h（transform 过渡升降） ----
+initEffectsSetting();
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
 window.addEventListener('hashchange', routeFromHash);
 routeFromHash();

@@ -557,6 +557,32 @@ export class WalletService {
     return balanceResult(relayQuotaBalance(usage, status), channelCurrency(channel) || 'USD', 'newapi');
   }
 
+  async readNewAPIGroupRatio(channelId, matchesToken) {
+    if (typeof matchesToken !== 'function') return null;
+    const id = normalizeChannelId(channelId);
+    const state = this.store.state(id);
+    const credential = this.store.credential(state.accountKey);
+    const channel = (await this.channels()).find((row) => normalizeChannelId(row.id) === id);
+    if (!channel || credential?.adapter !== 'newapi' || !credential.current
+      || credential.origin !== new URL(channel.base_url || channel.baseUrl).origin) return null;
+    const headers = { authorization: `Bearer ${credential.current}` };
+    const payload = await this.request({ origin: credential.origin, pathname: '/api/token/?p=1&size=100', headers });
+    const rows = payload?.data?.items;
+    // shortcut: require the complete first page; add pagination if an account exceeds 100 tokens.
+    if (payload?.success !== true || !Array.isArray(rows) || rows.length > 100 || payload.data.total !== rows.length) return null;
+    const matched = rows.filter((row) => matchesToken(row?.key));
+    if (matched.length !== 1) return null;
+    const group = matched[0].group;
+    if (typeof group !== 'string' || !group.trim() || group === 'auto' || [...group].length > 128
+      || /[\u0000-\u001f\u007f-\u009f]/u.test(group)) return null;
+    const pricing = await this.request({ origin: credential.origin, pathname: '/api/pricing' });
+    const ratio = Object.hasOwn(pricing?.group_ratio || {}, group) ? pricing.group_ratio[group] : null;
+    if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0.001 || ratio > 10) return null;
+    if (this.store.state(id).accountKey !== state.accountKey || !matchesToken(matched[0].key)) return null;
+    return { status: 'ok', effective_rate_multiplier: ratio, upstream_group: group,
+      source: 'newapi.token_group', observed_at: new Date().toISOString() };
+  }
+
   async readNewAPIUserBalance(origin, accessToken) {
     const headers = { authorization: `Bearer ${accessToken}` };
     const [self, status] = await Promise.all([

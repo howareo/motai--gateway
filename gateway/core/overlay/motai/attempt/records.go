@@ -56,7 +56,7 @@ type Terminal struct {
 	ChannelEffect    string       `json:"channel_effect"`
 	Usage            usage.Record `json:"usage"`
 	RetryAfterUntil  *time.Time   `json:"-"`
-	// ErrorDetail is the sanitized upstream error text (at most 512 runes). Absent on success and on client cancellation.
+	// ErrorDetail is sanitized upstream error text (at most 512 runes), including failures observed before cancellation.
 	ErrorDetail *string `json:"error_detail,omitempty"`
 }
 type Record struct {

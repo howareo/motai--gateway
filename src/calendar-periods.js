@@ -15,10 +15,21 @@ export function shanghaiDayStart(timestampMs, dayOffset = 0) {
 const DEFAULT_ALL_SPAN_SECONDS = 90 * 24 * 3600;
 
 // `allStartTimestamp` is the earliest known record (seconds); without it "all" falls back to the 90-day cap.
-export function resolvePeriod({ period = '', hours = 24, nowMs = Date.now(), allStartTimestamp = null } = {}) {
+export function resolvePeriod({ period = '', hours = 24, day = '', nowMs = Date.now(), allStartTimestamp = null } = {}) {
   if (!Number.isFinite(nowMs)) throw new TypeError('Invalid calendar time');
   const requested = String(period || '').trim().toLowerCase();
   const endTimestamp = Math.floor(nowMs / 1000);
+  const requestedDay = String(day || '').trim();
+  if (requestedDay) {
+    const dayMs = Date.parse(`${requestedDay}T00:00:00.000Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDay) || !Number.isFinite(dayMs)
+      || new Date(dayMs).toISOString().slice(0, 10) !== requestedDay) {
+      throw Object.assign(new TypeError('Invalid calendar day'), { statusCode: 400 });
+    }
+    const startTimestamp = Math.floor((dayMs - SHANGHAI_OFFSET_MS) / 1000);
+    return { key: `day-${requestedDay}`, cacheKey: `day-Asia-Shanghai-${requestedDay}`, label: requestedDay,
+      startTimestamp, endTimestamp: requestedDay === shanghaiDay(nowMs) ? endTimestamp : startTimestamp + 24 * 3600, hours: 24 };
+  }
   if (requested === 'all') {
     const start = Number.isFinite(allStartTimestamp) && allStartTimestamp < endTimestamp
       ? Math.floor(allStartTimestamp) : endTimestamp - DEFAULT_ALL_SPAN_SECONDS;

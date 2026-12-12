@@ -213,14 +213,38 @@ func TestTerminalErrorDetailOnlyOnUpstreamFailure(t *testing.T) {
 		require.Equal(t, "succeeded", got.AttemptOutcome)
 		require.Nil(t, got.ErrorDetail)
 	})
-	t.Run("client cancellation never carries detail", func(t *testing.T) {
-		c := terminalDetailContext(502, "", "bad gateway")
+	t.Run("client cancellation preserves observed upstream failure", func(t *testing.T) {
+		c := terminalDetailContext(524, "", "upstream response timeout")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.Request = c.Request.WithContext(ctx)
+		got := TerminalFromContext(c, intent)
+		require.Equal(t, "cancelled", got.RequestOutcome)
+		require.Equal(t, "client_gone", got.AttemptOutcome)
+		require.Equal(t, "client_cancelled", *got.ErrorClass)
+		require.Equal(t, 524, *got.UpstreamStatus)
+		require.Equal(t, "upstream response timeout", *got.ErrorDetail)
+	})
+	t.Run("cancellation without upstream failure omits detail", func(t *testing.T) {
+		for _, status := range []int{0, 200} {
+			c := terminalDetailContext(status, "", "context canceled")
+			c.Set("motai_error_status", 500)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			c.Request = c.Request.WithContext(ctx)
+			got := TerminalFromContext(c, intent)
+			require.Equal(t, "client_gone", got.AttemptOutcome)
+			require.Nil(t, got.ErrorDetail)
+		}
+	})
+	t.Run("cancellation preserves semantic failure on HTTP 200", func(t *testing.T) {
+		c := terminalDetailContext(200, "failed", "insufficient quota")
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		c.Request = c.Request.WithContext(ctx)
 		got := TerminalFromContext(c, intent)
 		require.Equal(t, "client_gone", got.AttemptOutcome)
-		require.Nil(t, got.ErrorDetail)
+		require.Equal(t, "insufficient quota", *got.ErrorDetail)
 	})
 	t.Run("semantic failure on a 200 keeps detail", func(t *testing.T) {
 		got := TerminalFromContext(terminalDetailContext(200, "failed", "insufficient quota"), intent)
@@ -251,6 +275,12 @@ func TestTerminalErrorDetailValidatesAgainstContracts(t *testing.T) {
 	}
 	require.NoError(t, validate(""), "terminal without error_detail (old records) stays valid")
 	require.NoError(t, validate("余额不足"))
+	c := terminalDetailContext(524, "", "upstream response timeout")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(ctx)
+	record.Terminal = TerminalFromContext(c, record.Intent)
+	require.NoError(t, validator.ValidateRecord("attempt", mustJSON(record), false), "cancelled attempt retains upstream error evidence")
 	record.Terminal = TerminalFromContext(terminalDetailContext(502, "", "x"), record.Intent)
 	oversized := strings.Repeat("额", 513)
 	record.Terminal.ErrorDetail = &oversized

@@ -23,7 +23,7 @@ class FakeNode {
 
 function routeContext() {
   const context = vm.createContext({ document: { createElement: (tag) => new FakeNode(tag) }, applyChannelColor: () => {}, callerName: (id) => id });
-  vm.runInContext([productionFunction('isClientCancelled'), productionFunction('routeNode')].join('\n'), context);
+  vm.runInContext(['isClientCancelled', 'requestErrorStatus', 'requestProtocolLabel', 'routeNode'].map(productionFunction).join('\n'), context);
   return context;
 }
 const walk = (node, found = []) => { found.push(node); for (const child of node.children || []) walk(child, found); return found; };
@@ -86,7 +86,7 @@ test('任务2：勾选框统一 18px 主题色，规则在通用 input 规则之
 });
 
 test('任务2：五类勾选框都落在统一规则内（同一行、勾选框在前）', () => {
-  assert.match(html, /<label class="settings-check"><input id="settings-reduce-motion" type="checkbox">减少动态<\/label>/);
+  assert.match(html, /<label class="settings-check"><input id="settings-enable-effects" type="checkbox">开启特效<\/label>/);
   assert.match(html, /<label class="wide gateway-enabled" data-editor-enabled><input type="checkbox" name="enabled">保存时启用此渠道<\/label>/);
   assert.match(html, /<label class="sync-toggle settings-sync-toggle"><input id="settings-cost-sync" type="checkbox"><span class="toggle-track">/);
 });

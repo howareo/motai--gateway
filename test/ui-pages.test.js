@@ -29,7 +29,7 @@ function routerHarness(initialHash = '') {
   const document = { body: { dataset: {} },
     querySelectorAll: (selector) => (selector === '[data-page-panel]' ? panels : selector === '.page-nav [data-page]' ? links : []) };
   const state = { page: null, pageScroll: {}, pageVisited: new Set() };
-  const context = vm.createContext({ state, window, document, renderPage: (name) => rendered.push(name),
+  const context = vm.createContext({ state, window, document, starState: { map: null }, renderPage: (name) => rendered.push(name),
     refreshGatewayHealth: async () => {} });
   vm.runInContext([pageNamesSource, productionFunction('pageFromHash'), productionFunction('showPage'), productionFunction('routeFromHash')].join('\n'), context);
   const visible = () => panels.filter((panel) => !panel.hidden).map((panel) => panel.dataset.pagePanel);
@@ -171,7 +171,7 @@ test('request detail only exposes whitelisted summary fields and never body-like
   const context = vm.createContext({ decimal: new Intl.NumberFormat('en'), formatTime: () => '10-28 12:00:00',
     formatCost: (value) => (value === null || value === undefined ? '' : `$${value}`), formatMs: (value) => (value === null || value === undefined ? '' : `${value} ms`) });
   const thresholds = app.match(/const latencyThresholds = Object\.freeze\(\{[\s\S]*?\}\);/)[0];
-  vm.runInContext([thresholds, productionFunction('ttftTier'), productionFunction('durationTier'), productionFunction('latencyTiers'), productionFunction('isClientCancelled'), productionFunction('requestDetailFields')].join('\n'), context);
+  vm.runInContext([thresholds, ...['ttftTier', 'durationTier', 'latencyTiers', 'isClientCancelled', 'requestErrorStatus', 'requestErrorMessage', 'requestProtocolLabel', 'requestDetailFields'].map(productionFunction)].join('\n'), context);
   const secret = 'BODY-SENTINEL-DO-NOT-RENDER';
   const log = { kind: 'success', createdAt: 'x', channelName: 'C', channelRoute: ['C'], tokenName: 'tok', model: 'm', reasoningEffort: 'high', stream: true,
     failover: false, inputTokens: 10, outputTokens: 5, cacheReadTokens: null, cacheCreateTokens: 0, estimatedCost: 0.5, costStatus: 'complete',

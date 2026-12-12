@@ -73,9 +73,63 @@ test('capabilities: a new channel (no models yet) uses the dropdown value', () =
   const fresh = (patch) => { const session = createGatewaySession({ config: cfg, api: async () => ({}) });
     session.edit({ name: 'N', baseUrl: 'https://new.invalid', vendor: 'anthropic', ...patch }); session.select(['claude-opus-5.5', 'brand-new']);
     session.credential('replace', 'KEY'); return saved(session); };
-  assert.deepEqual(fresh({}), { 'claude-opus-5.5': ['responses'], 'brand-new': ['responses'] }, 'untouched dropdown = its default');
+  assert.deepEqual(fresh({}), { 'claude-opus-5.5': ['chat_completions'], 'brand-new': ['chat_completions'] }, 'default adapter follows OpenAI rules, not model vendor');
   assert.deepEqual(fresh({ protocol: 'messages' }), { 'claude-opus-5.5': ['messages'], 'brand-new': ['messages'] });
   assert.deepEqual(fresh({ protocol: 'responses' }), { 'claude-opus-5.5': ['responses'], 'brand-new': ['responses'] });
+});
+
+test('capabilities: automatic OpenAI rules use Chat and the official Responses-only exceptions', async () => {
+  const calls = [], session = createGatewaySession({ config: config(), api: async (_, input) => {
+    calls.push(JSON.parse(input.body)); return { models: [{ id: 'gemini-3.8-flash', capabilities: ['responses'] }], observedAt: 'T' };
+  } });
+  session.edit({ name: 'OpenAI relay', baseUrl: 'https://new.invalid', adapter: 'openai' });
+  session.credential('replace', 'SYNTHETIC_KEY');
+  await session.discover();
+  session.select(['gemini-3.8-flash']);
+  assert.equal(session.draft.protocol, 'auto');
+  assert.deepEqual(calls[0].capabilities, ['chat_completions']);
+  assert.deepEqual(saved(session), { 'gemini-3.8-flash': ['chat_completions'] }, 'catalog response capabilities are not protocol detection');
+  session.edit({ vendor: 'openai' });
+  session.select(['o3-pro', 'o3-deep-research-2025-06-26', 'o4-mini-deep-research', 'gpt-5.6']);
+  assert.deepEqual(saved(session), { 'o3-pro': ['responses'], 'o3-deep-research-2025-06-26': ['responses'],
+    'o4-mini-deep-research': ['responses'], 'gpt-5.6': ['chat_completions'] });
+  session.mapModel('public-name', 'o3-pro');
+  assert.deepEqual(saved(session)['public-name'], ['responses'], 'official exception is evaluated on the upstream model');
+  for (const protocol of ['responses', 'chat_completions', 'openai_compatible']) {
+    const explicit = createGatewaySession({ config: config() });
+    explicit.edit({ name: 'Single protocol', baseUrl: 'https://single.invalid', protocol });
+    explicit.edit({ adapter: 'openai' }); explicit.credential('replace', 'SYNTHETIC_KEY');
+    explicit.select(['gemini-3.8-flash']);
+    assert.deepEqual(saved(explicit), { 'gemini-3.8-flash': protocol === 'openai_compatible' ? ['chat_completions', 'responses'] : [protocol] });
+  }
+});
+
+test('capabilities: automatic adapter rules separate catalog transport from saved client interfaces', async () => {
+  for (const [adapter, capabilities, discovery] of [
+    ['openai', ['chat_completions'], ['chat_completions']],
+    ['anthropic', ['messages', 'chat_completions', 'count_tokens'], ['messages', 'chat_completions', 'count_tokens']],
+    ['gemini', ['gemini_generate_content', 'chat_completions'], ['gemini_generate_content']],
+    ['xai', ['chat_completions', 'responses'], ['chat_completions', 'responses']],
+    ['deepseek', ['chat_completions', 'responses', 'messages'], ['chat_completions', 'responses', 'messages']],
+  ]) {
+    const calls = [], session = createGatewaySession({ config: config(), api: async (_, input) => {
+      calls.push(JSON.parse(input.body)); return { models: [{ id: 'arbitrary-model', capabilities: ['responses'] }], observedAt: 'T' };
+    } });
+    session.edit({ name: 'N', baseUrl: 'https://new.invalid', adapter, vendor: 'custom' });
+    session.credential('replace', 'SYNTHETIC_KEY'); await session.discover(); session.select(['arbitrary-model']);
+    assert.deepEqual(calls[0].capabilities, discovery, adapter);
+    assert.deepEqual(saved(session)['arbitrary-model'], capabilities, adapter);
+  }
+});
+
+test('capabilities: existing single protocol channels stay unchanged until dual protocol is explicitly selected', () => {
+  const session = edit(config([['responses'], ['responses']]));
+  session.edit({ adapter: 'openai' }); session.credential('keep', '', true);
+  assert.deepEqual(saved(session)['claude-opus-5-5'], ['responses']);
+  session.edit({ protocol: 'openai_compatible' }); session.credential('keep', '', true);
+  assert.deepEqual(saved(session)['claude-opus-5-5'], ['chat_completions', 'responses']);
+  session.edit({ protocol: 'responses' }); session.credential('keep', '', true);
+  assert.deepEqual(saved(session)['claude-opus-5-5'], ['responses']);
 });
 
 test('capabilities: the read-only readout is the same function the save command uses', () => {
@@ -100,10 +154,10 @@ function setupDom(create = false) {
   return { ...dom, session, $, rows, type, calls };
 }
 
-test('capabilities readout: shown per selected model on the 模型与路由 tab, follows typing and the dropdown, hidden with no models', async () => {
+test('capabilities readout: shown per selected model in advanced settings, follows typing and the dropdown, hidden with no models', async () => {
   const ui = setupDom();
-  const panel = ui.$('[data-editor-panel="models"]');
-  assert.ok(panel.querySelector('[data-editor-capabilities]'), 'the readout lives inside the models tab');
+  const panel = ui.$('[data-editor-panel="advanced"]');
+  assert.ok(panel.querySelector('[data-editor-capabilities]'), 'the readout lives inside advanced settings');
   assert.deepEqual(ui.rows(), [['claude-opus-5-5', FULL.join(','), FULL.join(',')], ['claude-sonnet-5-5', FULL.join(','), FULL.join(',')]]);
   assert.equal(ui.$('[data-editor-capabilities]').hidden, false);
   await ui.type('claude-opus-5-5, claude-opus-5.5');
@@ -114,8 +168,23 @@ test('capabilities readout: shown per selected model on the 模型与路由 tab,
   assert.deepEqual(ui.rows().map((row) => row[1]), [FULL.join(','), FULL.join(',')]);
   await ui.type('');
   assert.equal(ui.$('[data-editor-capabilities]').hidden, true); assert.deepEqual(ui.rows(), []);
-  assert.match(html, /新增或改名的模型沿用本渠道原有模型能力的并集/);
+  assert.match(html, /已有模型能力保持不变，新模型继承原渠道能力/);
   assert.match(html, /data-editor-capabilities[^>]*role="list"/);
+});
+
+test('capabilities dropdown: automatic rules refresh on adapter changes; manual selection stays selected', async () => {
+  const ui = setupDom(true), adapter = ui.$('[name="adapter"]'), protocol = ui.$('[name="protocol"]');
+  adapter.value = 'openai'; await adapter.dispatch('change');
+  assert.equal(protocol.value, 'auto');
+  await ui.type('claude-opus-5-5');
+  assert.deepEqual(ui.rows().map((row) => row[1]), ['chat_completions']);
+  adapter.value = 'gemini'; await adapter.dispatch('change');
+  assert.deepEqual(ui.rows().map((row) => row[1]), ['gemini_generate_content,chat_completions']);
+  protocol.value = 'responses'; await protocol.dispatch('change');
+  adapter.value = 'anthropic'; await adapter.dispatch('change');
+  adapter.value = 'openai'; await adapter.dispatch('change');
+  assert.equal(protocol.value, 'responses');
+  assert.deepEqual(ui.rows().map((row) => row[1]), ['responses']);
 });
 
 test('capabilities readout: what is shown is what the save request carries', async () => {

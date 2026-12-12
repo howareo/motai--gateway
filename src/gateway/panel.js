@@ -21,6 +21,18 @@ const amount = (summary, key) => summary.currencies.length > 1 ? null
   : (key === 'procurementCost' ? summary.procurementCoverage : summary.costCoverage).unknown === summary.attempts && summary.attempts > 0 ? null
   : summary.currencies.length ? summary.currencies[0][key] : summary.attempts ? null : 0;
 
+function requestOptions(summaries, channels) {
+  const names = new Map(channels.map(({ id, name }) => [id, name]));
+  const models = new Set(), ids = new Set();
+  for (const { meta } of summaries) {
+    if (meta.kind !== 'model' && meta.kind !== 'request') continue;
+    if (meta.modelId) models.add(meta.modelId);
+    if (meta.channelId) ids.add(meta.channelId);
+  }
+  return { requestModels: [...models].sort(),
+    requestChannels: [...ids].sort().map((id) => ({ id, name: names.get(id) ?? `渠道 #${id}（已删除）` })) };
+}
+
 function trendPoint(summary) {
   return { time: summary.time, input: knownTotal(summary, 'inputUncached'), output: knownTotal(summary, 'output'),
     cacheRead: allKnown(summary, ['cacheRead']) ? summary.totals.cacheRead : null,
@@ -52,6 +64,7 @@ export function attemptToPanel(attempt, projection) {
     channelId: intent.channel_id, channelName: intent.channel_name, providerFamily: intent.vendor,
     tokenName: intent.caller_id, model: intent.model_requested, canonicalModel: intent.model_canonical,
     reasoningEffort: intent.effort.value, thinkingBudget: intent.thinking_budget, group: intent.pool_id,
+    protocol: intent.protocol,
     stream: intent.stream, isModelTest: intent.kind === 'probe', inputTokens: knownCount(usage.input_uncached),
     rawInputTokens: knownCount(terminal.usage.total_input), outputTokens: knownCount(terminal.usage.output_total),
     cacheReadTokens: knownCount(usage.cache_read), cacheReadInferred: usage !== terminal.usage, cacheCreateTokens: write,
@@ -193,7 +206,7 @@ export class GatewayPanel {
 
   period(search) {
     const period = search.get('period') || (search.has('hours') ? '' : 'today');
-    return gatewayPeriod({ period, hours: search.get('hours') || 24, nowMs: this.now(),
+    return gatewayPeriod({ period, hours: search.get('hours') || 24, day: search.get('day') || '', nowMs: this.now(),
       allStartTimestamp: period.trim().toLowerCase() === 'all' ? this.earliestTimestamp() : null });
   }
 
@@ -267,6 +280,7 @@ export class GatewayPanel {
         type: channelTypeInfo(vendor)?.name ?? vendor, providerFamily: vendor,
         poolId: channel.poolId, poolIds: [...poolIds], poolPriorities: { ...channel.poolPriorities }, poolRoles, routingPool: pools.get(channel.poolId)?.name ?? channel.poolId,
         models: channel.models.map((row) => row.modelId), testModel: channel.testModel,
+        modelTestResults: this.projection.modelProbeResults(channel.id),
         probeModel: probeTarget(channel)?.modelId ?? null, probeProtocol: probeTarget(channel)?.protocol ?? null,
         priority: channel.priority, weight: channel.weight,
         position: poolRoles.find((row) => row.poolId === channel.poolId).position,
@@ -291,7 +305,7 @@ export class GatewayPanel {
       periodKey: period.key, periodLabel: period.label, periodHours: period.hours,
       periodStartAt: period.from, periodEndAt: period.to, costVersion: this.costStore?.version ?? 0,
       projection: state, cacheStatus: totals.stale ? 'stale' : 'cached', cacheAgeMs: totals.staleMs,
-      cacheError: totals.lastError, requestTotal: totals.requests, requestModels: [...models.keys()],
+      cacheError: totals.lastError, requestTotal: totals.requests, ...requestOptions(summaries, channels),
       metrics: { totalRequests: totals.requests, requests: totals.requestsSucceeded,
         failedRequests: totals.requests - totals.requestsSucceeded, cancelledRequests: cancelled,
         errorCount: totals.requests - totals.requestsSucceeded - cancelled,
@@ -326,12 +340,23 @@ export class GatewayPanel {
   // the transport of an attempt, and an inexact total is worse than none.
   async requests(search) {
     const page = await this.requestsPage(search);
+    const query = { from: page.periodStartAt, to: page.periodEndAt };
+    if (search.get('day')) {
+      const config = this.control.config();
+      let summaries = this.projection.summaries({ ...query, kind: 'model' });
+      if (this.legacy) {
+        const models = new Map(config.models.map((row) => [row.id, row]));
+        const legacy = this.legacy.overview(query, 3_600_000, models, legacyChannels(config, models));
+        if (legacy) summaries = summaries.concat(legacy.summaries);
+      }
+      Object.assign(page, requestOptions(summaries, config.channels));
+    }
     if (search.get('cursor') || search.get('stream')) return page;
-    return { ...page, summary: this.requestSummary(search) };
+    return { ...page, summary: this.requestSummary(search, query) };
   }
 
-  requestSummary(search) {
-    const period = this.period(search), status = search.get('status') || '';
+  requestSummary(search, period = this.period(search)) {
+    const status = search.get('status') || '';
     const channel = search.get('channel') || '', model = search.get('model') || '', pool = search.get('pool') || '';
     const from = search.get('from') || period.from, to = search.get('to') || period.to;
     const gateway = this.projection.requestTotals({ from, to, ...(channel && { channelId: channel }), ...(pool && { poolId: pool }),

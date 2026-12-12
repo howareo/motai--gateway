@@ -194,6 +194,30 @@ test('channel cost distribution takes removed channels too and keeps probe-only 
   assert.ok(body.includes('channel.requests > 0 || channel.estimatedCost > 0'));
 });
 
+test('request filters switch from period to day without reusing configured or stale options', async () => {
+  const { document } = editorDOM(html);
+  const elements = { channelFilter: document.createElement('select'), modelFilter: document.createElement('select'),
+    poolFilter: document.createElement('select'), requestDayFilter: document.createElement('input') };
+  const state = { periodKey: 'today', renderedPeriodKey: 'today', overview: { channels: [{ id: 'unused' }],
+    requestChannels: [{ id: 'a', name: 'A' }], requestModels: ['m1'] } };
+  const context = vm.createContext({ state, elements, window: { scrollTo() {} }, renderActiveFilters() {}, loadRequests() {},
+    Option: function (text, value) { Object.assign(this, { text, value }); } });
+  vm.runInContext(source('syncFilters') + '\n' + app.slice(app.indexOf('elements.requestDayFilter.addEventListener'),
+    app.indexOf('function mountSheetPeriods(')), context);
+  context.syncFilters();
+  assert.deepEqual(elements.channelFilter.children.map((option) => option.value), ['', 'a']);
+  elements.channelFilter.value = 'a'; elements.modelFilter.value = 'm1';
+  elements.requestDayFilter.value = '2026-10-26';
+  await elements.requestDayFilter.dispatch('change');
+  assert.equal(elements.channelFilter.value, '');
+  assert.equal(elements.modelFilter.value, '');
+  assert.equal(elements.channelFilter.children.length, 1);
+  state.requestPageData = { requestChannels: [{ id: 'b', name: 'B' }], requestModels: ['m2'] };
+  context.syncFilters();
+  assert.deepEqual(elements.channelFilter.children.map((option) => option.text), ['全部渠道', 'B']);
+  assert.deepEqual(elements.modelFilter.children.map((option) => option.value), ['', 'm2']);
+});
+
 test('group filter options come from the loaded gateway pools (name shown, id as value) in both the desktop bar and the phone sheet', () => {
   const sync = source('syncFilters');
   assert.ok(sync.includes("new Option('全部分组', '')"));
@@ -208,23 +232,40 @@ test('group filter options come from the loaded gateway pools (name shown, id as
   assert.ok(app.includes('for (const filter of [elements.channelFilter, elements.poolFilter,'));
 });
 
-test('a client disconnect reads as 客户端断开 in the row, the error cell and the detail, never as an upstream error', () => {
+test('a disconnected request keeps its HTTP status and error detail across the row, error cell and detail', () => {
+  const document = { createElement: () => ({ children: [], classList: { add() {} },
+    append(...nodes) { this.children.push(...nodes); }, querySelector() { return this.children[1]; } }) };
   const context = vm.createContext({ decimal: { format: String }, formatTime: () => 't', formatCost: () => '', formatMs: () => '',
-    latencyTiers: () => ({}) });
-  vm.runInContext([source('isClientCancelled'), source('requestDetailFields')].join('\n'), context);
+    latencyTiers: () => ({}), document, applyChannelColor() {}, callerName: String });
+  vm.runInContext(['isClientCancelled', 'requestErrorStatus', 'requestErrorMessage', 'requestProtocolLabel', 'requestDetailFields', 'routeNode', 'tokenGrid'].map(source).join('\n'), context);
   assert.equal(context.isClientCancelled({ requestOutcome: 'cancelled' }), true);
   assert.equal(context.isClientCancelled({ requestOutcome: 'failed', statusCode: 502 }), false);
   assert.equal(context.isClientCancelled({ source: 'legacy', kind: 'error' }), false);
   assert.equal(context.isClientCancelled(null), false);
   const fields = (log) => Object.fromEntries(context.requestDetailFields({ createdAt: 'x', channelName: 'C', channelRoute: ['C'], ...log }));
-  const cancelled = fields({ kind: 'error', requestOutcome: 'cancelled', statusCode: 200, errorMessage: 'client_cancelled' });
-  assert.equal(cancelled['结果'], '客户端断开');
-  assert.equal(cancelled['错误摘要'], '客户端断开');
+  for (const statusCode of [null, 200]) {
+    const cancelled = fields({ kind: 'error', requestOutcome: 'cancelled', statusCode, errorMessage: 'client_cancelled' });
+    assert.equal(cancelled['结果'], '连接中断');
+    assert.equal(cancelled['错误摘要'], '连接在响应完成前中断，未取得上游明确报错');
+  }
+  for (const statusCode of [502, 504, 524]) {
+    for (const errorMessage of ['client_cancelled', 'upstream response timeout']) {
+      const log = { kind: 'error', requestOutcome: 'cancelled', statusCode, errorMessage, channelName: 'C', stream: false };
+      const result = fields(log);
+      const expected = errorMessage === 'client_cancelled' ? `上游返回 HTTP ${statusCode}，错误原文未记录` : errorMessage;
+      assert.equal(result['结果'], `HTTP ${statusCode} · 连接中断`);
+      assert.equal(result['错误摘要'], expected);
+      assert.equal(result['传输'], '非流式');
+      const cell = context.tokenGrid(log);
+      assert.equal(cell.children[0].textContent, result['结果']);
+      assert.equal(cell.children[1].textContent, expected);
+      const row = context.routeNode(log);
+      assert.equal(row.querySelector('small').textContent, result['结果']);
+    }
+  }
+  assert.equal(fields({ kind: 'error', requestOutcome: 'cancelled', statusCode: 200, errorMessage: 'insufficient quota' })['错误摘要'], 'insufficient quota');
   assert.equal(fields({ kind: 'error', requestOutcome: 'failed', statusCode: 502, errorMessage: 'upstream_5xx' })['结果'], '失败 · HTTP 502');
-  const row = app.slice(app.indexOf('const caller = log.isModelTest'), app.indexOf('const caller = log.isModelTest') + 600);
-  assert.ok(row.includes("isClientCancelled(log) ? '客户端断开'"));
-  const grid = source('tokenGrid');
-  assert.ok(grid.includes("cancelled ? '客户端断开'"));
+  assert.equal(fields({ kind: 'success', statusCode: 200 })['结果'], '成功');
 });
 
 test('upstream alert and request note leave client disconnects out of the upstream error figures', () => {

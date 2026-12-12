@@ -238,6 +238,44 @@ test('filters, model/probe success and currencies stay separate', async (t) => {
   assert.equal(projection.overview({ ...range, outcomes: ['stream_broken'] }).attempts, 0);
 });
 
+test('latest model probe results outlive health retention, survive restart and isolate channel, pool and model', async (t) => {
+  const directory = await sandbox(t);
+  const probe = (at, channel, pool, model) => attempt(at, undefined, {
+    kind: 'probe', channel_id: channel, pool_id: pool, model_requested: model, model_canonical: model
+  });
+  const old = probe('2026-10-01T00:00:00Z', 'channel-a', 'pool-a', 'Model/A');
+  const failed = probe('2026-10-02T00:00:00Z', 'channel-a', 'pool-a', 'Model/A');
+  Object.assign(failed.terminal, { request_outcome: 'failed', attempt_outcome: 'upstream_failed',
+    upstream_status: 503, error_class: 'upstream_5xx' });
+  const values = [old, failed,
+    probe('2026-10-01T00:00:00Z', 'channel-a', 'pool-b', 'Model/A'),
+    probe('2026-10-01T00:00:00Z', 'channel-b', 'pool-a', 'Model/A'),
+    probe('2026-10-01T00:00:00Z', 'channel-a', 'pool-a', 'Model/B'),
+    ...Array.from({ length: 65 }, (_, i) => probe(new Date(Date.parse('2026-10-30T00:00:00Z') + i * 1000).toISOString(),
+      'channel-a', 'pool-a', 'Heartbeat')),
+    attempt('2026-10-31T00:00:00Z', undefined, { channel_id: 'channel-a', pool_id: 'pool-a', model_canonical: 'Model/A' }),
+    probe('2026-10-01T01:00:00Z', 'channel-a', 'pool-a', 'Model/A')];
+  const client = source(values.map((value, i) => event(i + 1, value)));
+  const projection = new GatewayProjection({ directory, client, priceStore, rowRetentionDays: 1 });
+  await projection.catchUp();
+  const calls = client.calls.length;
+  for (const current of [projection, new GatewayProjection({ directory, client, priceStore, rowRetentionDays: 1 })]) {
+    await current.load();
+    const results = current.modelProbeResults('channel-a');
+    assert.equal(results.length, 4);
+    const result = results.find((row) => row.poolId === 'pool-a' && row.model === 'Model/A');
+    assert.equal(result.attemptId, failed.intent.attempt_id, 'late old probes and business requests do not overwrite the newest probe');
+    assert.equal(result.success, false); assert.equal(result.statusCode, 503); assert.equal(result.errorClass, 'upstream_5xx');
+    assert.equal(result.state, 'completed'); assert.equal(result.checkedAt, failed.intent.started_at);
+    assert.equal(results.find((row) => row.poolId === 'pool-b').success, true);
+    assert.equal(current.modelProbeResults('channel-b').length, 1);
+    assert.deepEqual(current.modelProbeResults('unknown'), []);
+    assert.equal(current.recentProbes({ channelId: 'channel-a', from: '2026-01-01T00:00:00Z', to: '2026-12-01T00:00:00Z' })
+      .some((row) => row.model === 'Model/A'), false, 'the model result survives after falling out of the health tail');
+  }
+  assert.equal(client.calls.length, calls, 'restart restores results from disk without upstream requests');
+});
+
 test('late probe commits retain stable bounded history after restart and grouped timelines match channel reads', async (t) => {
   const directory = await sandbox(t);
   const values = Array.from({ length: 140 }, (_, index) => attempt(

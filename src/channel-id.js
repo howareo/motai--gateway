@@ -10,14 +10,16 @@ export function normalizeChannelIdentity(channel = {}) {
     name: String(channel.name || '').trim(),
     type: Number(channel.type) || 0,
     baseUrl: String(channel.base_url ?? channel.baseUrl ?? '').trim().replace(/\/+$/, ''),
+    ...(channel.gatewayChannelId ? { gatewayChannelId: normalizeChannelId(channel.gatewayChannelId) } : {}),
   };
 }
 
-// What the upstream account is: its channel type and base URL. The name is a display label that
-// the operator can change freely, so it is stored with the identity but not compared: renaming a
-// channel must not turn off its cost sync or clear its detected adapter, account link or balance.
+// Gateway type describes the transport, not the account; older saved identities have no gateway ID.
+// Legacy New API channels still include type in their account identity. Names are display-only.
 export function sameChannelIdentity(left, right) {
   return Boolean(left && right)
-    && left.type === right.type
+    && (right.gatewayChannelId
+      ? !left.gatewayChannelId || left.gatewayChannelId === right.gatewayChannelId
+      : left.type === right.type)
     && left.baseUrl === right.baseUrl;
 }

@@ -72,3 +72,27 @@ test('persists a configurable probe interval with bounded values', async (t) => 
   await reloaded.load();
   assert.equal(reloaded.settings().probeIntervalMinutes, 15);
 });
+
+test('pausing one channel persists independently of history and interval, and can be resumed', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'channel-probe-pause-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, 'health.json');
+  const store = new ChannelHealthStore({ filePath }); await store.load();
+  await Promise.all([
+    store.record('channel-a', { checkedAt: new Date().toISOString(), success: true }),
+    store.setProbePaused('channel-a', true), store.setProbeIntervalMinutes(10)
+  ]);
+  const loaded = new ChannelHealthStore({ filePath }); await loaded.load();
+  assert.equal(loaded.isProbePaused('channel-a'), true);
+  assert.equal(loaded.isProbePaused('channel-b'), false);
+  assert.equal(loaded.channel('channel-a').probeAttempts, 1);
+  assert.equal(loaded.settings().probeIntervalMinutes, 10);
+  assert.throws(() => loaded.setProbePaused('channel-a', 'true'), /boolean/);
+  await loaded.setProbePaused('channel-a', false);
+  const resumed = new ChannelHealthStore({ filePath }); await resumed.load();
+  assert.equal(resumed.isProbePaused('channel-a'), false);
+  const persist = resumed.persist; resumed.persist = async () => { throw new Error('disk full'); };
+  await assert.rejects(resumed.setProbePaused('channel-a', true), /disk full/);
+  assert.equal(resumed.isProbePaused('channel-a'), false, 'a failed save does not silently pause the channel');
+  resumed.persist = persist;
+});

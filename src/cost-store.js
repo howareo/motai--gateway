@@ -401,8 +401,8 @@ export class CostStore {
           continue;
         }
         if (sameIdentity(previous.identity, identity)) {
-          // Renamed only: keep the stored label current, nothing else changes.
-          if (previous.identity.name !== identity.name && previous.status !== 'identity_changed') {
+          // Names and gateway transport metadata do not change the upstream account.
+          if (JSON.stringify(previous.identity) !== JSON.stringify(identity) && previous.status !== 'identity_changed') {
             nextSync[id] = { ...normalizeSyncState(previous), identity };
             changed = true;
           }

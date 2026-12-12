@@ -107,8 +107,8 @@ func TerminalFromContext(c *gin.Context, intent Intent) Terminal {
 		terminal.AttemptOutcome = "invalid_response"
 		terminal.ErrorClass = str("invalid_response")
 	}
-	// Upstream error text is recorded only for failed attempts; a client disconnect says nothing about the upstream.
-	if terminal.AttemptOutcome != "succeeded" && terminal.AttemptOutcome != "client_gone" {
+	// Cancellation must not hide an observed upstream failure, or invent one without evidence.
+	if terminal.AttemptOutcome != "succeeded" && (terminal.AttemptOutcome != "client_gone" || (terminal.UpstreamStatus != nil && *terminal.UpstreamStatus >= 400) || protocol == "failed") {
 		if detail := c.GetString("motai_error_detail"); detail != "" {
 			terminal.ErrorDetail = &detail
 		}

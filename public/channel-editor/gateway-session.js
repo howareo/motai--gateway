@@ -6,21 +6,33 @@ export function createGatewaySession({ config, channel = null, api, onChange = (
   const vendors = new Map((config.models || []).map((model) => [model.id, model.vendor]));
   let current = createEditorDraft(channel ? { ...channel, models: channel.models.map((model) => model.modelId),
     protocol: channel.models[0]?.capabilities[0] || '' } : null);
-  current = { ...current, poolId: current.poolId || config.pools[0]?.id || '', protocol: current.protocol || 'responses',
+  current = { ...current, poolId: current.poolId || config.pools[0]?.id || '', protocol: current.protocol || (channel ? 'responses' : 'auto'),
     vendor: '', baseGen: config.gen, newPools: [], protocolChanged: false, error: '', initial: null, result: null };
-  // 「传输协议」下拉框的初值（第一个模型的第一个能力）只是"用户没动过"的参照，不代表整条渠道。
-  // 能力只有在用户把下拉框改成别的值时才被它覆盖；否则：已有模型保持原能力，新增或改名的模型取本渠道原有模型能力的并集，
-  // 渠道里原来没有任何模型（新建）时才用下拉框的值。并集按原有模型算而不是按当前勾选算，整批改名也不会丢能力。
+  // 编辑已有渠道时保留原能力及其并集；新渠道按自动规则或手动接口登记，拉取目录不验证协议。
   const initialProtocol = current.protocol;
+  const selectedCapabilities = (modelId = '') => {
+    if (current.protocol === 'openai_compatible') return ['chat_completions', 'responses'];
+    if (current.protocol !== 'auto') return [current.protocol];
+    // New API common/endpoint_type.go + common/model.go defaults; count_tokens uses our existing Anthropic route.
+    if (current.adapter === 'anthropic') return ['messages', 'chat_completions', 'count_tokens'];
+    if (current.adapter === 'gemini') return ['gemini_generate_content', 'chat_completions'];
+    if (current.adapter === 'xai') return ['chat_completions', 'responses'];
+    if (current.adapter === 'deepseek') return ['chat_completions', 'responses', 'messages'];
+    return ['o3-pro', 'o3-deep-research', 'o4-mini-deep-research'].some((name) => modelId.includes(name))
+      ? ['responses'] : ['chat_completions'];
+  };
   const savedCapabilities = new Map((channel?.models || []).map((model) => [model.modelId, [...model.capabilities]]));
   const inheritedCapabilities = [...new Set((channel?.models || []).flatMap((model) => model.capabilities))];
-  const capabilitiesFor = (modelId) => current.protocolChanged ? [current.protocol]
+  const capabilitiesFor = (modelId) => current.protocolChanged || (!channel && current.protocol === 'auto') ? selectedCapabilities(upstreamFor(modelId))
     : savedCapabilities.has(modelId) ? [...savedCapabilities.get(modelId)]
-      : inheritedCapabilities.length ? [...inheritedCapabilities] : [current.protocol];
+      : inheritedCapabilities.length ? [...inheritedCapabilities] : selectedCapabilities(upstreamFor(modelId));
   if (!current.poolIds.length && current.poolId) current.poolIds = [current.poolId];
   const pools = () => [...config.pools, ...current.newPools];
+  const upstreamFor = (modelId) => mappings.get(modelId)?.upstreamModel || modelId;
+  const vendorFor = (modelId) => modelVendorId(modelId, vendors) || modelVendorId(upstreamFor(modelId), vendors) || current.vendor.trim();
   const serializable = () => ({ name: current.name, poolId: current.poolId, poolIds: current.poolIds, newPools: current.newPools, poolPriorities: current.poolPriorities, baseUrl: current.baseUrl,
     protocol: current.protocol, protocolChanged: current.protocolChanged, adapter: current.adapter, vendor: current.vendor,
+    modelMappings: current.selected.map((modelId) => [modelId, upstreamFor(modelId)]),
     selected: current.selected, testModel: current.testModel, priority: current.priority, weight: current.weight,
     enabled: current.enabled, credentialAction: current.credentialAction, credentialValue: current.credentialValue });
   current.initial = JSON.stringify(serializable());
@@ -44,9 +56,9 @@ export function createGatewaySession({ config, channel = null, api, onChange = (
     const testModel = current.testModel || current.selected[0];
     if (!current.selected.includes(testModel)) throw new Error('请从已选模型中明确选择检测模型');
     const models = current.selected.map((modelId) => {
-      const previous = mappings.get(modelId), vendor = modelVendorId(modelId, vendors) || current.vendor.trim();
+      const vendor = vendorFor(modelId);
       if (!vendor) throw new Error(`未识别模型厂商，请在“自定义模型厂商”填写厂商标识：${modelId}`);
-      return { modelId, upstreamModel: previous?.upstreamModel || modelId, capabilities: capabilitiesFor(modelId), vendor };
+      return { modelId, upstreamModel: upstreamFor(modelId), capabilities: capabilitiesFor(modelId), vendor };
     });
     return { baseGen: current.baseGen, operationId: current.operationId, change: {
       action: current.channelId ? 'update' : 'create', ...(current.channelId ? { channelId: current.channelId } : {}),
@@ -78,17 +90,32 @@ export function createGatewaySession({ config, channel = null, api, onChange = (
     get pools() { return pools(); },
     // 每个已选模型保存时会写入的能力，和 command() 用同一个函数，界面只读展示。
     get capabilities() { return current.selected.map((modelId) => ({ modelId, capabilities: capabilitiesFor(modelId) })); },
+    get modelMappings() { return current.selected.filter((id) => upstreamFor(id) !== id).map((modelId) => ({ modelId, upstreamModel: upstreamFor(modelId) })); },
+    get unresolvedModels() { return current.selected.filter((id) => !vendorFor(id)); },
     get dirty() { return !current.closed && JSON.stringify(serializable()) !== current.initial; },
     get summary() {
       const before = JSON.parse(current.initial), now = serializable();
       const labels = { name: '名称', poolId: '主分组', poolIds: '所属分组', newPools: '新增分组', poolPriorities: '各分组优先级', baseUrl: '上游地址', protocol: '传输协议', adapter: '上游适配器', vendor: '新增模型厂商',
-        selected: '模型选择', testModel: '检测模型', priority: '优先级', weight: '权重', enabled: '启停状态' };
+        selected: '模型选择', modelMappings: '模型映射', testModel: '检测模型', priority: '优先级', weight: '权重', enabled: '启停状态' };
       const changed = Object.entries(labels).filter(([key]) => JSON.stringify(before[key]) !== JSON.stringify(now[key])).map(([, label]) => label);
       if (current.credentialAction === 'replace' && current.credentialValue) changed.push('替换凭据');
       if (current.credentialAction === 'clear') changed.push('清除凭据');
       return current.channelId ? changed.length ? `将修改：${changed.join('、')}` : '尚无配置变更' : `将创建停用渠道 · 已选 ${current.selected.length} 个模型`;
     },
     command,
+    mapModel(source, target) {
+      if (current.closed || current.saving || ['pending', 'unknown', 'active'].includes(current.saveStatus)) return false;
+      const modelId = source.trim(), upstreamModel = target.trim();
+      if ([modelId, upstreamModel].some((id) => !id || id.length > 256 || /[\s\x00-\x1f\x7f,]/.test(id))) {
+        update({ ...current, error: '请填写有效的客户端模型名和上游模型名（最多 256 字符，不含空白或逗号）' }); return false;
+      }
+      const previous = mappings.get(modelId);
+      const upstream = [...mappings.values()].find((row) => row.modelId === upstreamModel || row.upstreamModel === upstreamModel);
+      if (!previous && upstream) savedCapabilities.set(modelId, [...upstream.capabilities]);
+      mappings.set(modelId, { modelId, upstreamModel, capabilities: capabilitiesFor(modelId) });
+      update({ ...setSelectedModels(current, [...current.selected, modelId]), error: '' });
+      return true;
+    },
     addPool(value) {
       if (current.closed || current.saving || ['pending', 'unknown', 'active'].includes(current.saveStatus)) return false;
       const name = value.trim();
@@ -129,7 +156,8 @@ export function createGatewaySession({ config, channel = null, api, onChange = (
       if (blocked) { update({ ...current, error: blocked }); return; }
       const started = beginDiscovery(current); update(started.draft);
       const body = { baseGen: current.baseGen, ...(current.channelId ? { channelId: current.channelId } : {}),
-        baseUrl: current.baseUrl, capabilities: [current.protocol], credentialAction: current.credentialAction,
+        baseUrl: current.baseUrl, capabilities: current.protocol === 'auto' && current.adapter === 'gemini'
+          ? ['gemini_generate_content'] : selectedCapabilities(), credentialAction: current.credentialAction,
         ...(current.adapter || channel?.adapter ? { adapter: current.adapter } : {}),
         ...(current.credentialAction === 'replace' ? { credentialValue: current.credentialValue } : {}),
         ...(current.credentialAction === 'keep' && current.credentialConfirmed ? { confirmRetainedCredential: true } : {}) };

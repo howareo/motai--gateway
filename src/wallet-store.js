@@ -197,9 +197,9 @@ export class WalletStore {
           };
           changed = true;
         } else {
-          // Same account (a rename at most): keep every observation, refresh the stored label.
+          // Same account: keep observations and migrate transport-only identity metadata.
           next[id] = { ...previous, identity };
-          if (!this.channels[id] || this.channels[id].identity?.name !== identity.name) changed = true;
+          if (!this.channels[id] || JSON.stringify(previous.identity) !== JSON.stringify(identity)) changed = true;
         }
       }
       if (Object.keys(this.channels).some((id) => !activeIds.has(id))) changed = true;

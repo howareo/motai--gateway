@@ -190,6 +190,7 @@ test('serves loopback analytics without a browser session and keeps model proxy 
   assert.equal(overview.errors, undefined);
   assert.equal(overview.requestTotal, 1);
   assert.deepEqual(overview.requestModels, ['claude-sonnet-5']);
+  assert.deepEqual(overview.requestChannels, [{ id: '1', name: 'Claude A' }]);
   assert.deepEqual(overview.pricingCatalog.map((row) => row.model), ['claude-opus-5', 'claude-sonnet-5']);
   assert.deepEqual(overview.pricingCatalog[0].channels, ['Claude A']);
   assert.deepEqual(overview.pricingCatalog[0].channelMultipliers, { 1: 0.3 });
@@ -201,6 +202,7 @@ test('serves loopback analytics without a browser session and keeps model proxy 
   assert.equal(requests.items[0].outputTokensPerSecond, 10);
   assert.equal(requests.items[0].reasoningEffort, 'high');
   assert.equal(requests.items[0].failover, true);
+  assert.deepEqual(requests.requestChannels, [{ id: '1', name: 'Claude A' }]);
   assert.equal(requests.items[0].estimatedCost, 0.000096975);
 
   const proxyResponse = await fetch(`${origin}/v1/messages`, { method: 'POST', body: '{}' });
@@ -1181,6 +1183,28 @@ test('paginates /api/requests with 250 records across 3 pages and clamps an out-
   assert.deepEqual(outOfRangePayload.items.map((log) => log.id), thirdPayload.items.map((log) => log.id));
 });
 
+test('request date options exclude test-only channels and the next Shanghai midnight even on fresh reads', async (t) => {
+  const { client, origin, logCache } = await setup(t);
+  const midnight = Date.parse('2026-10-26T16:00:00Z') / 1000;
+  const records = [
+    { id: 1, channel: 1, created_at: midnight - 1, model_name: 'used' },
+    { id: 2, channel: 2, created_at: midnight, model_name: 'tomorrow' },
+    { id: 3, channel: 3, created_at: midnight - 2, model_name: 'probe', token_name: '模型测试', content: '模型测试' },
+  ];
+  client.recentLogs = async ({ type }) => ({ items: type === 2 ? records : [] });
+  client.logs = async (query) => {
+    assert.equal(query.startTimestamp, midnight - 86400);
+    assert.equal(query.endTimestamp, midnight - 1);
+    return client.recentLogs(query);
+  };
+  const response = await fetch(`${origin}/api/requests?day=2026-10-26&fresh=1`);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.requestChannels, [{ id: '1', name: 'Claude A' }]);
+  assert.deepEqual(result.requestModels, ['used']);
+  assert.equal(logCache.coveredFrom(2), null);
+});
+
 test('filters /api/requests by channel, model, status, and stream', async (t) => {
   const { client, origin } = await setup(t);
   client.state.channels.push({ ...client.state.channels[0], id: 2, name: 'Claude B', models: 'claude-opus-5' });
@@ -1202,6 +1226,7 @@ test('filters /api/requests by channel, model, status, and stream', async (t) =>
   const byChannelPayload = await byChannel.json();
   assert.equal(byChannelPayload.total, 1);
   assert.equal(byChannelPayload.items[0].channelId, 2);
+  assert.deepEqual(byChannelPayload.requestChannels, [{ id: '1', name: 'Claude A' }, { id: '2', name: 'Claude B' }]);
 
   const byModel = await fetch(`${origin}/api/requests?hours=24&model=claude-opus-5`);
   const byModelPayload = await byModel.json();
