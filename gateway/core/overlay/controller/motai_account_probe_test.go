@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -17,6 +18,30 @@ func (fn motaiAccountTransport) RoundTrip(request *http.Request) (*http.Response
 }
 func motaiAccountJSON(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestMotaiNewAPIMetadataLimits(t *testing.T) {
+	for _, tc := range []struct {
+		path, key, want string
+		length, size    int
+	}{
+		{"/api/status", "", "", 71601, 71601},
+		{"/prefix/api/pricing", "", "", -1, 77605},
+		{"/api/usage/token/", "synthetic", "response_too_large", -1, 65537},
+		{"/api/status", "", "response_too_large", 2097153, 0},
+		{"/api/pricing", "", "response_too_large", -1, 2097153},
+	} {
+		client := &http.Client{Transport: motaiAccountTransport(func(*http.Request) (*http.Response, error) {
+			response := motaiAccountJSON(200, strings.Repeat(" ", tc.size))
+			response.ContentLength = int64(tc.length)
+			return response, nil
+		})}
+		target := &url.URL{Scheme: "https", Host: "example.invalid", Path: tc.path}
+		got := fetchNewAPIJSON(context.Background(), client, target, tc.key)
+		if got.errorClass != tc.want || (tc.want == "" && len(got.body) != tc.size) {
+			t.Fatalf("%s: got %q, %d bytes", tc.path, got.errorClass, len(got.body))
+		}
+	}
 }
 
 func TestMotaiAccountSub2ReusesMaintainedParserAcrossAnyPoolVendor(t *testing.T) {

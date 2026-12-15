@@ -1084,14 +1084,16 @@ function costSummary(channel) {
     note.textContent = '刚刚已探测 · 当前值未变';
   } else if (sync.status === 'synced') {
     note.textContent = [
-      '自动同步',
+      sync.upstreamSource === 'newapi.model_group' ? '按模型推断' : '自动同步',
       sync.upstreamGroup ? `分组：${sync.upstreamGroup}` : '',
       formatTime(sync.lastSuccessAt, true),
     ].filter(Boolean).join(' · ');
   } else if (sync.status === 'unsupported') {
     note.textContent = `${costSyncErrorName(sync.errorClass) || '上游不支持'} · 保留当前值`;
   } else if (sync.status === 'error') {
-    note.textContent = `${costSyncErrorDetail(sync)} · 保留当前值`;
+    const unbound = sync.errorClass === 'group_unresolved' && channel.wallet?.adapter === 'newapi'
+      && channel.wallet.configured === false;
+    note.textContent = `${costSyncErrorDetail(sync)}${unbound ? ' · 未绑定账号' : ''} · 保留当前值`;
   } else {
     note.textContent = '自动同步 · 等待刷新';
   }
@@ -1127,6 +1129,7 @@ const walletAdapterNames = {
 };
 
 const walletErrorNames = {
+  response_too_large: '上游余额响应超过大小限制',
   edge_blocked: '被上游 Cloudflare/WAF 拦截',
   unauthorized: '授权凭据被上游拒绝',
   needs_reauth: '凭据无效、过期或已轮换',
@@ -2045,21 +2048,34 @@ function tokenGrid(log) {
   }
   const wrapper = document.createElement('div');
   wrapper.className = 'token-grid';
+  const { cacheInputTokens: total, cacheReadTokens: read } = log;
+  const rate = !log.cacheReadInferred && Number.isSafeInteger(total) && total > 0
+    && Number.isSafeInteger(read) && read >= 0 && read <= total ? read / total : null;
   const values = [
-    ['输入', log.inputTokens, 'input'],
-    ['输出', log.outputTokens, 'output'],
+    ['输入', log.inputTokens, 'input', '↓'],
+    ['输出', log.outputTokens, 'output', '↑'],
     ['缓存写', log.cacheCreateTokens, 'cache-write'],
     ['缓存读', log.cacheReadTokens, 'cache-read'],
+    ['缓存命中率', rate, 'cache-rate'],
   ];
-  for (const [label, value, className] of values) {
+  for (const [label, value, className, arrow] of values) {
     const item = document.createElement('span');
     item.className = `token-${className}`;
     const name = document.createElement('em');
-    name.textContent = label;
+    name.textContent = arrow || label;
+    if (arrow) {
+      name.setAttribute('role', 'img');
+      name.setAttribute('aria-label', `${label} Token`);
+      item.title = `${label} Token：${Number.isFinite(value) ? decimal.format(value) : '未知'}`;
+    }
     const amount = document.createElement('b');
-    amount.textContent = formatTokens(value);
-    if (log.cacheReadInferred && className === 'input') {
-      amount.title = '上游没有返回缓存读取数，按全部未命中计';
+    if (className === 'cache-rate') {
+      amount.textContent = formatCacheRate(rate) || '—';
+      item.title = rate === null ? '缺少有效的缓存读取量或总输入量'
+        : `缓存读取 ${decimal.format(read)} / 总输入 ${decimal.format(total)} Token`;
+    } else {
+      amount.textContent = formatTokens(value) || '—';
+      if (log.cacheReadInferred && className === 'input') amount.title = '上游没有返回缓存读取数，按全部未命中计';
     }
     item.append(name, amount);
     wrapper.append(item);

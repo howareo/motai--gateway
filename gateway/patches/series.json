@@ -144,6 +144,18 @@
       "acceptance": [
         "relay/channel/openai TestMotaiGeminiResponses"
       ]
+    },
+    {
+      "id": "0010-newapi-public-metadata",
+      "path": "gateway/patches/0010-newapi-public-metadata.patch",
+      "sha256": "23fb6fd27c705bf084c218a612424b5adede2f1200e7a1544764d81c5452f22a",
+      "purpose": "Bound public New API status and pricing JSON at 2 MiB",
+      "source": "New API account synchronization",
+      "owner": "motai",
+      "decision": "carried",
+      "reason": "Announcement lists and model catalogs can exceed the private 64 KiB cap",
+      "touched_files": ["controller/channel_sub2_billing_probe.go"],
+      "acceptance": ["controller TestMotaiNewAPIMetadataLimits"]
     }
   ]
 }

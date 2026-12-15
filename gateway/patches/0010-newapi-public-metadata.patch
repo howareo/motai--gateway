@@ -1,0 +1,26 @@
+--- a/controller/channel_sub2_billing_probe.go
++++ b/controller/channel_sub2_billing_probe.go
+@@ -307,16 +307,20 @@ func fetchNewAPIJSON(ctx context.Context, client *http.Client, target *url.URL,
+ 		result.errorClass = "bad_content_type"
+ 		return result
+ 	}
+-	if resp.ContentLength > sub2BillingProbeMaxBodyBytes {
++	limit := sub2BillingProbeMaxBodyBytes
++	if key == "" && (strings.HasSuffix(target.Path, newAPIPricingPath) || strings.HasSuffix(target.Path, "/api/status")) {
++		limit = 2 * 1024 * 1024
++	}
++	if resp.ContentLength > int64(limit) {
+ 		result.errorClass = "response_too_large"
+ 		return result
+ 	}
+-	body, err := io.ReadAll(io.LimitReader(resp.Body, sub2BillingProbeMaxBodyBytes+1))
++	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+ 	if err != nil {
+ 		result.errorClass = "response_read_error"
+ 		return result
+ 	}
+-	if len(body) > sub2BillingProbeMaxBodyBytes {
++	if len(body) > limit {
+ 		result.errorClass = "response_too_large"
+ 		return result
+ 	}

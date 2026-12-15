@@ -21,7 +21,7 @@ test('token group matching uses only the current channel key and the exact New A
 });
 
 function fixture({ rows = [{ key: masked, group: 'Gemini特价' }], total = rows.length,
-  ratio = 0.4, configured = true, origin = channel.base_url } = {}) {
+  ratio = 0.4, configured = true, origin = channel.base_url, data = [] } = {}) {
   const calls = [], config = publisher();
   const state = { accountKey: configured ? 'selected-account' : null };
   const store = { state: () => state, credential: (key) => key === 'selected-account'
@@ -29,11 +29,41 @@ function fixture({ rows = [{ key: masked, group: 'Gemini特价' }], total = rows
   const service = new WalletService({ store, client: { channels: async () => [channel] }, request: async (request) => {
     calls.push(request);
     if (request.pathname === '/api/token/?p=1&size=100') return { success: true, data: { items: rows, total } };
-    if (request.pathname === '/api/pricing') return { group_ratio: { Gemini特价: ratio, unrelated: 0.01 } };
+    if (request.pathname === '/api/pricing') return { data, group_ratio: { Gemini特价: ratio, unrelated: 0.01 } };
     throw new Error('unexpected request');
   } });
-  return { calls, state, service, resolve: () => service.readNewAPIGroupRatio('1025', (value) => config.channelTokenMatches('1025', value)) };
+  return { calls, state, service, resolve: (options) => service.readNewAPIGroupRatio('1025', (value) => config.channelTokenMatches('1025', value), options) };
 }
+
+test('actual mapped names must resolve one common group; exact account evidence wins even with legacy body limits', async () => {
+  const a = { model_name: 'vendor/a', enable_groups: ['unrelated', 'Gemini特价'] };
+  const b = { model_name: 'b', enable_groups: ['unrelated'] };
+  const models = [{ modelId: 'a', upstreamModel: 'vendor/a' }, { modelId: 'b' }];
+  const config = { channels: [{ id: '1025', models }] };
+  let f = fixture({ configured: false, data: [a, b] }), failure = 'group_unresolved';
+  const client = new GatewayUpstreamClient({ getConfig: () => config,
+    client: { billingProbe: async () => ({ format_version: 1, channel_id: '1025', state: 'unknown', multiplier: null,
+      source: 'unavailable', error_class: failure, observed_at: new Date().toISOString() }) },
+    resolveBillingGroup: (_, options) => f.resolve(options) });
+  const probe = () => client.probeSub2Billing('1025');
+  const inferred = await probe();
+  assert.equal(inferred.source, 'newapi.model_group');
+  assert.equal(inferred.effective_rate_multiplier, 0.01);
+  assert.deepEqual(f.calls, [{ origin: channel.base_url, pathname: '/api/pricing' }]);
+  for (const data of [[a], [a, a, b], [a, { ...b, enable_groups: a.enable_groups }],
+    [{ ...a, enable_groups: ['Gemini特价'] }, b], [a, { ...b, enable_groups: ['auto'] }]]) {
+    f = fixture({ configured: false, data });
+    assert.equal((await probe()).error_class, 'group_unresolved');
+  }
+  failure = 'response_too_large';
+  f = fixture({ configured: false, data: [a, b] });
+  assert.equal((await probe()).error_class, failure);
+  f = fixture({ data: [a, b] });
+  assert.equal((await probe()).source, 'newapi.token_group');
+  f = fixture({ origin: 'https://other.invalid', data: [a, b] });
+  assert.equal((await probe()).error_class, failure);
+  assert.equal(f.calls.length, 0);
+});
 
 test('account token metadata resolves the channel group without names, old ratios or credential disclosure', async () => {
   const f = fixture({ rows: [null, { key: 'aaaa**********zzzz', group: 'unrelated' }, { key: masked, group: 'Gemini特价' }] });

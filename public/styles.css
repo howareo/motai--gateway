@@ -379,6 +379,10 @@ select:focus, input:focus, textarea:focus, button:focus-visible, a:focus-visible
 .token-grid span { min-width: 0; display: flex; justify-content: space-between; gap: 4px; color: var(--faint); font-size: 13px; white-space: nowrap; }
 .token-grid em { overflow: hidden; font-style: normal; text-overflow: ellipsis; }
 .token-grid b { overflow: hidden; color: var(--ink); font: 500 14px/20px var(--mono-font); text-overflow: ellipsis; }
+.token-grid :is(.token-input, .token-output) { align-items: center; justify-content: flex-start; }
+.token-grid :is(.token-input, .token-output) em { flex: none; font: 500 17px/18px var(--ui-font); }
+.token-input em { color: var(--accent); }
+.token-output em { color: var(--cache-read); }
 .token-cache-write em, .token-cache-write b { color: var(--cache-write); }
 .token-cache-read em, .token-cache-read b { color: var(--cache-read); }
 .estimate { color: var(--money); font: 500 14px/22px var(--mono-font); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1394,6 +1398,8 @@ select:hover:not(:disabled) { border-color: rgba(255, 255, 255, .22); background
 .request-table .token-grid { gap: 2px 8px; }
 .request-table .token-grid span { font-size: 12px; }
 .request-table .token-grid b { font-size: 13px; line-height: 18px; }
+.token-grid .token-cache-rate { grid-column: 1 / -1; }
+.token-grid .token-cache-rate b { color: var(--cache-read); }
 .request-table .latency-cell span { font-size: 12px; line-height: 17px; gap: 4px; }
 .request-table .latency-cell b { font-size: 12.5px; line-height: 17px; font-variant-numeric: tabular-nums; }
 .latency-cell b:empty::after { content: "—"; color: var(--faint); font-weight: 400; }

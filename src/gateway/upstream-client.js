@@ -56,16 +56,23 @@ export class GatewayUpstreamClient {
 
   async probeSub2Billing(value) {
     const id = this.channelId(value);
+    const channel = () => this.getConfig()?.channels.find((row) => row.id === id);
+    const before = channel();
     const response = await this.client.billingProbe(id);
     assertContract('billing_probe_response', response, { mode: 'read' });
     if (response.channel_id !== id) throw Object.assign(new Error('网关渠道响应不匹配'), { code: 'gateway_invalid_response', statusCode: 502 });
     if (response.state !== 'known') {
-      if (response.error_class === 'group_unresolved') {
+      if (['group_unresolved', 'response_too_large'].includes(response.error_class)) {
         try {
-          const resolved = await this.resolveBillingGroup?.(id);
-          if (resolved) return resolved;
-        } catch {
-          // A failed fallback must preserve the core's original sync failure.
+          // Older cores also cap public pricing at 64 KiB. For that generic error
+          // require an exact account-token match, never infer from models alone.
+          const resolved = await this.resolveBillingGroup?.(id, {
+            models: (before.models || []).map((row) => row.upstreamModel ?? row.modelId),
+            allowInference: response.error_class === 'group_unresolved',
+          });
+          if (resolved && JSON.stringify(before) === JSON.stringify(channel())) return resolved;
+        } catch (error) {
+          if (error.code === 'response_too_large') return { ...failed(response, { billing: true }), error_class: error.code };
         }
       }
       return failed(response, { billing: true });

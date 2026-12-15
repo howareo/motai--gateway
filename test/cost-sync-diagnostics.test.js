@@ -220,6 +220,8 @@ test('the cost row shows the real failure reason, the group on success, and the 
   assert.equal(failed.dataset.fullText, failed.title);
   const unresolved = noteOf(api, { mode: 'auto', status: 'error', errorClass: 'group_unresolved' });
   assert.equal(unresolved.textContent, '未能识别分组 · 保留当前值');
+  assert.match(noteOf(api, { mode: 'auto', status: 'synced', upstreamSource: 'newapi.model_group',
+    upstreamGroup: 'Pro' }).textContent, /按模型推断 · 分组：Pro/);
   const unsupported = noteOf(api, { mode: 'auto', status: 'unsupported', errorClass: 'channel_type_unsupported' });
   assert.equal(unsupported.textContent, '该渠道类型不支持 · 保留当前值');
   assert.equal(noteOf(api, { mode: 'auto', status: 'unsupported' }).textContent, '上游不支持 · 保留当前值');

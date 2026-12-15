@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
 import {
   WalletError,
   WalletService,
@@ -11,6 +14,30 @@ import {
   safeJsonRequest,
 } from '../src/wallet-service.js';
 import { WalletStore, accountKey } from '../src/wallet-store.js';
+
+test('only public New API metadata allows large JSON, bounded with or without Content-Length', async (t) => {
+  let length, declared;
+  t.mock.method(https, 'request', (_target, _options, receive) => {
+    const request = new EventEmitter();
+    request.end = () => {
+      const response = Readable.from([Buffer.from('{}'), Buffer.alloc(length - 2, 32)]);
+      response.statusCode = 200;
+      response.headers = { 'content-type': 'application/json', 'content-length': declared };
+      receive(response);
+    };
+    return request;
+  });
+  const read = (pathname) => safeJsonRequest({ origin: 'https://example.invalid', pathname });
+  length = declared = 71601;
+  assert.deepEqual(await read('/api/status'), {});
+  declared = undefined;
+  assert.deepEqual(await read('/api/pricing'), {});
+  await assert.rejects(read('/api/user/self'), { code: 'response_too_large' });
+  length = 2 * 1024 * 1024 + 1;
+  await assert.rejects(read('/api/pricing'), { code: 'response_too_large' });
+  declared = length; length = 2;
+  await assert.rejects(read('/api/status'), { code: 'response_too_large' });
+});
 
 async function fixture(t, channels, probeWallet, request) {
   const directory = await mkdtemp(path.join(tmpdir(), 'wallet-service-'));

@@ -297,8 +297,8 @@ export function createApp({
   const automaticUpstreamTasksEnabled = upstreamAutomation === 'enabled';
   const activeClient = gatewayControl ? new GatewayUpstreamClient({ client: gatewayControl.client,
     getConfig: () => gatewayControl.config(), baseUrl: process.env.MOTAI_GATEWAY_MODEL_URL || '',
-    resolveBillingGroup: (id) => activeWalletService.readNewAPIGroupRatio?.(id,
-      (token) => gatewayControl.publisher?.channelTokenMatches?.(id, token)) }) : client || new NewApiClient({
+    resolveBillingGroup: (id, options) => activeWalletService.readNewAPIGroupRatio?.(id,
+      (token) => gatewayControl.publisher?.channelTokenMatches?.(id, token), options) }) : client || new NewApiClient({
     baseUrl: process.env.NEW_API_BASE_URL || 'http://localhost:3001',
     adminToken: process.env.NEW_API_ADMIN_TOKEN,
     pricingSyncSecret: process.env.MODEL_PRICING_SYNC_SECRET,

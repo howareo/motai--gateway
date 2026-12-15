@@ -5,6 +5,7 @@ import { normalizeOrigin } from './wallet-store.js';
 import { normalizeChannelId } from './channel-id.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
+const PUBLIC_METADATA_BYTES = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 8000;
 const MANUAL_MIN_INTERVAL_MS = 60 * 1000;
 const DEFAULT_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
@@ -119,6 +120,8 @@ function safeJsonRequest({ origin, pathname, method = 'GET', headers = {}, body,
   if (!pathname.startsWith('/') || pathname.startsWith('//')) return Promise.reject(new WalletError('invalid_path'));
   const target = new URL(pathname, base);
   if (target.origin !== base.origin) return Promise.reject(new WalletError('invalid_target'));
+  const maxBytes = method === 'GET' && ['/api/status', '/api/pricing'].includes(target.pathname)
+    ? PUBLIC_METADATA_BYTES : MAX_BODY_BYTES;
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const request = https.request(target, {
@@ -165,8 +168,8 @@ function safeJsonRequest({ origin, pathname, method = 'GET', headers = {}, body,
         return;
       }
       const declared = Number(response.headers['content-length']);
-      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-        response.resume();
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        response.destroy();
         reject(new WalletError('response_too_large', status));
         return;
       }
@@ -174,7 +177,7 @@ function safeJsonRequest({ origin, pathname, method = 'GET', headers = {}, body,
       let size = 0;
       response.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) response.destroy(new WalletError('response_too_large', status));
+        if (size > maxBytes) response.destroy(new WalletError('response_too_large', status));
         else chunks.push(chunk);
       });
       response.on('error', (error) => reject(classifyNetworkError(error)));
@@ -192,6 +195,28 @@ function safeJsonRequest({ origin, pathname, method = 'GET', headers = {}, body,
     if (payload) request.write(payload);
     request.end();
   });
+}
+
+function validGroup(group) {
+  return typeof group === 'string' && group.trim() !== '' && group === group.trim()
+    && group.toLowerCase() !== 'auto' && [...group].length <= 128 && !/[\u0000-\u001f\u007f-\u009f]/u.test(group);
+}
+
+function uniqueModelGroup(pricing, models) {
+  if (!Array.isArray(pricing?.data) || !models.length) return null;
+  const wanted = new Set(models);
+  const found = new Set();
+  let candidates;
+  for (const row of pricing.data) {
+    const name = row?.model_name;
+    if (!wanted.has(name)) continue;
+    const groups = row.enable_groups;
+    if (found.has(name) || !Array.isArray(groups) || !groups.length || !groups.every(validGroup)) return null;
+    found.add(name);
+    const allowed = new Set(groups);
+    candidates = candidates ? new Set([...candidates].filter((group) => allowed.has(group))) : allowed;
+  }
+  return found.size === wanted.size && candidates?.size === 1 ? [...candidates][0] : null;
 }
 
 function channelOrigin(channel, adapter = 'auto') {
@@ -557,30 +582,36 @@ export class WalletService {
     return balanceResult(relayQuotaBalance(usage, status), channelCurrency(channel) || 'USD', 'newapi');
   }
 
-  async readNewAPIGroupRatio(channelId, matchesToken) {
+  async readNewAPIGroupRatio(channelId, matchesToken, { models = [], allowInference = false } = {}) {
     if (typeof matchesToken !== 'function') return null;
     const id = normalizeChannelId(channelId);
     const state = this.store.state(id);
     const credential = this.store.credential(state.accountKey);
     const channel = (await this.channels()).find((row) => normalizeChannelId(row.id) === id);
-    if (!channel || credential?.adapter !== 'newapi' || !credential.current
-      || credential.origin !== new URL(channel.base_url || channel.baseUrl).origin) return null;
-    const headers = { authorization: `Bearer ${credential.current}` };
-    const payload = await this.request({ origin: credential.origin, pathname: '/api/token/?p=1&size=100', headers });
-    const rows = payload?.data?.items;
-    // shortcut: require the complete first page; add pagination if an account exceeds 100 tokens.
-    if (payload?.success !== true || !Array.isArray(rows) || rows.length > 100 || payload.data.total !== rows.length) return null;
-    const matched = rows.filter((row) => matchesToken(row?.key));
-    if (matched.length !== 1) return null;
-    const group = matched[0].group;
-    if (typeof group !== 'string' || !group.trim() || group === 'auto' || [...group].length > 128
-      || /[\u0000-\u001f\u007f-\u009f]/u.test(group)) return null;
-    const pricing = await this.request({ origin: credential.origin, pathname: '/api/pricing' });
+    if (!channel || ownGateway(channel, this.client?.baseUrl)) return null;
+    const origin = new URL(channel.base_url || channel.baseUrl).origin;
+    let token;
+    if (state.accountKey) {
+      if (credential?.adapter !== 'newapi' || !credential.current || credential.origin !== origin) return null;
+      const headers = { authorization: `Bearer ${credential.current}` };
+      const payload = await this.request({ origin, pathname: '/api/token/?p=1&size=100', headers });
+      const rows = payload?.data?.items;
+      if (payload?.success !== true || !Array.isArray(rows) || rows.length > 100 || payload.data.total !== rows.length) return null;
+      const matched = rows.filter((row) => matchesToken(row?.key));
+      if (matched.length !== 1 || !validGroup(matched[0].group)) return null;
+      token = matched[0];
+    } else if (!allowInference || !models.length || models.some((name) => typeof name !== 'string' || !name.trim())) {
+      return null;
+    }
+    const pricing = await this.request({ origin, pathname: '/api/pricing' });
+    if (pricing?.success === false) return null;
+    const group = token ? token.group : uniqueModelGroup(pricing, models);
+    if (!group) return null;
     const ratio = Object.hasOwn(pricing?.group_ratio || {}, group) ? pricing.group_ratio[group] : null;
     if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio < 0.001 || ratio > 10) return null;
-    if (this.store.state(id).accountKey !== state.accountKey || !matchesToken(matched[0].key)) return null;
+    if (this.store.state(id).accountKey !== state.accountKey || (token && !matchesToken(token.key))) return null;
     return { status: 'ok', effective_rate_multiplier: ratio, upstream_group: group,
-      source: 'newapi.token_group', observed_at: new Date().toISOString() };
+      source: token ? 'newapi.token_group' : 'newapi.model_group', observed_at: new Date().toISOString() };
   }
 
   async readNewAPIUserBalance(origin, accessToken) {

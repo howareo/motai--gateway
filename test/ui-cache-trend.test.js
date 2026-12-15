@@ -36,6 +36,26 @@ function trendContext(overview, trendChannelId = '') {
   return context;
 }
 
+test('request token grid distinguishes a cache miss from missing usage and uses the full input', () => {
+  const context = trendContext({});
+  vm.runInContext(app.slice(app.indexOf('function tokenGrid('), app.indexOf('function reasoningNode(')), context);
+  const grid = (read, total, inferred = false) => context.tokenGrid({ kind: 'success', inputTokens: 3435, outputTokens: 89,
+    cacheReadTokens: read, cacheInputTokens: total, cacheReadInferred: inferred }).children;
+  const [input, output, , , hit] = grid(61500, 64935);
+  for (const [cell, arrow, label, count] of [[input, '↓', '输入', '3,435'], [output, '↑', '输出', '89']]) {
+    assert.equal(cell.children[0].textContent, arrow);
+    assert.equal(cell.children[0].attributes['aria-label'], `${label} Token`);
+    assert.equal(cell.title, `${label} Token：${count}`);
+  }
+  assert.equal(hit.children[0].textContent, '缓存命中率');
+  assert.equal(hit.children[1].textContent, '94.7%');
+  assert.match(hit.title, /61,500 .*64,935/);
+  assert.equal(grid(0, 58292).at(-1).children[1].textContent, '0.0%');
+  for (const args of [[null, 100], [0, null], [0, 0], [0, 100, true], [101, 100]]) {
+    assert.equal(grid(...args).at(-1).children[1].textContent, '—');
+  }
+});
+
 test('weights cache hit rate by known input tokens and excludes missing usage from the denominator', () => {
   const context = trendContext({});
   const summary = context.cacheTrendSummary([
