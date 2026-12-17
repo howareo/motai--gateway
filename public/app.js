@@ -714,10 +714,21 @@ const { createProbeHistory, syncProbeHistory } = (() => {
       slot.setAttribute('aria-hidden', 'true');
       strip.append(slot);
     }
-    records.slice(start).forEach((result, i) => {
-      const button = make('button', '', `availability-event availability-event-${result.success ? 'success' : 'error'}${result.source === 'manual' ? ' availability-event-manual' : ''}`);
+    const visible = records.slice(start);
+    visible.forEach((result, i) => {
+      const classes = ['availability-event', `availability-event-${result.success ? 'success' : 'error'}`];
+      if (result.source === 'manual') classes.push('availability-event-manual');
+      if (result.success) {
+        const ms = Number(result.latencyMs);
+        if (Number.isFinite(ms) && ms >= 7500) classes.push('probe-tier-slow');
+        else if (Number.isFinite(ms) && ms >= 4500) classes.push('probe-tier-mid');
+        else if (Number.isFinite(ms) && ms >= 2000) classes.push('probe-tier-good');
+        else classes.push('probe-tier-fast');
+      }
+      if (i === visible.length - 1) classes.push('is-latest');
+      const button = make('button', '', classes.join(' '));
       button.type = 'button';
-      button.tabIndex = i === records.length - start - 1 ? 0 : -1;
+      button.tabIndex = i === visible.length - 1 ? 0 : -1;
       button.setAttribute('aria-label', description(result, formatMs));
       button.setAttribute('aria-haspopup', 'dialog');
       button.addEventListener('pointerenter', (event) => { if (event.pointerType === 'mouse') showInspector(channel, start + i, formatMs, button, 'peek'); });
@@ -1576,7 +1587,7 @@ function channelGroupRow(pool, channels) {
   const td = document.createElement('td');
   td.colSpan = 8;
   const personas = groupPersonas(pool, channels, (model) => modelProviderOf({ models: [model] }));
-  row.setAttribute('style', `--group-color: var(--${personas[0].token})`);
+  row.style?.setProperty?.('--group-color', `var(--${personas[0].token})`);
   const heading = document.createElement('div');
   heading.className = 'channel-group-heading';
   const avatars = document.createElement('span');
@@ -1619,11 +1630,14 @@ function renderChannels() {
   state.gatewaySession?.refreshBilling();
   const channels = state.gatewayMode === 'gateway' ? gatewayChannels() : state.overview?.channels || [];
   elements.channelBody.replaceChildren();
+  let channelRowIndex = 0;
   for (const { pool, channels: groupChannels } of groupChannelsByProvider(channels)) {
     elements.channelBody.append(channelGroupRow(pool, groupChannels));
     for (const channel of groupChannels) {
       const row = document.createElement('tr');
       row.className = `channel-row${channel === groupChannels.at(-1) ? ' is-group-end' : ''}`;
+      row.style?.setProperty?.('--row-i', String(Math.min(channelRowIndex, 16)));
+      channelRowIndex += 1;
       applyChannelColor(row, channel.id, providerFamilyOf(channel));
       row.append(
         cell(channelIdentity(channel), 'channel-main'),
@@ -1780,7 +1794,12 @@ function renderTrend() {
     ['total', 'Token 总量', 'total'], ['cacheHitRate', '缓存命中率', 'read'],
   ]) {
     const item = document.createElement('div');
-    item.className = `trend-stat trend-stat-${className}`;
+    const raw = summary[key];
+    const classes = ['trend-stat', `trend-stat-${className}`];
+    if (key === 'cacheHitRate') classes.push('trend-stat-rate');
+    if (Number.isFinite(raw) && raw > 0) classes.push('is-active');
+    else if (raw === 0 || raw === null || raw === undefined) classes.push('is-zero');
+    item.className = classes.join(' ');
     const name = document.createElement('span');
     name.textContent = label;
     const value = document.createElement('strong');
@@ -1811,7 +1830,7 @@ function renderTrend() {
   svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', '缓存命中率，纵轴 0% 至 100%，缺失 usage 的时段留空');
-  // 面积渐变 + 从左向右的描绘遮罩（遮罩矩形用 transform: scaleX 动画）。
+  // 三段式青蓝-青瓷面积渐变 + 从左向右的描绘遮罩。
   const defs = document.createElementNS(namespace, 'defs');
   const gradient = document.createElementNS(namespace, 'linearGradient');
   gradient.setAttribute('id', 'trend-fill');
@@ -1819,7 +1838,7 @@ function renderTrend() {
   gradient.setAttribute('y1', '0');
   gradient.setAttribute('x2', '0');
   gradient.setAttribute('y2', '1');
-  for (const [offset, className] of [['0', 'trend-stop-top'], ['1', 'trend-stop-bottom']]) {
+  for (const [offset, className] of [['0', 'trend-stop-top'], ['0.58', 'trend-stop-mid'], ['1', 'trend-stop-bottom']]) {
     const stop = document.createElementNS(namespace, 'stop');
     stop.setAttribute('offset', offset);
     stop.classList.add(className);
@@ -1846,6 +1865,25 @@ function renderTrend() {
     line.setAttribute('y2', String(y));
     svg.append(line);
   }
+  for (const rate of [0.75, 0.25]) {
+    const y = 142 - rate * 138;
+    const minor = document.createElementNS(namespace, 'line');
+    minor.classList.add('trend-grid', 'trend-grid-minor');
+    minor.setAttribute('x1', '0');
+    minor.setAttribute('x2', '1000');
+    minor.setAttribute('y1', String(y));
+    minor.setAttribute('y2', String(y));
+    svg.append(minor);
+  }
+  for (const xPos of [250, 500, 750]) {
+    const vline = document.createElementNS(namespace, 'line');
+    vline.classList.add('trend-grid', 'trend-grid-v');
+    vline.setAttribute('x1', String(xPos));
+    vline.setAttribute('x2', String(xPos));
+    vline.setAttribute('y1', '4');
+    vline.setAttribute('y2', '142');
+    svg.append(vline);
+  }
   let segment = [];
   const startTime = Date.parse(points[0].time);
   const endTime = Date.parse(points.at(-1).time);
@@ -1858,6 +1896,11 @@ function renderTrend() {
       area.setAttribute('d', `M${segment[0].split(',')[0]},142 L${segment.join(' L')} L${segment.at(-1).split(',')[0]},142 Z`);
       area.setAttribute('clip-path', 'url(#trend-clip)');
       svg.append(area);
+      const glowPath = document.createElementNS(namespace, 'path');
+      glowPath.classList.add('trend-line-glow');
+      glowPath.setAttribute('d', `M${segment.join(' L')}`);
+      glowPath.setAttribute('clip-path', 'url(#trend-clip)');
+      svg.append(glowPath);
       const polyline = document.createElementNS(namespace, 'polyline');
       polyline.classList.add('trend-line', 'trend-line-read');
       polyline.setAttribute('points', segment.join(' '));
@@ -1877,11 +1920,29 @@ function renderTrend() {
     const x = endTime > startTime ? (timestamp - startTime) / (endTime - startTime) * 1000 : 500;
     const y = 142 - Math.min(1, Math.max(0, point.cacheHitRate)) * 138;
     segment.push(`${x.toFixed(2)},${y.toFixed(2)}`);
+    if (known.length <= 16) {
+      const stem = document.createElementNS(namespace, 'line');
+      stem.classList.add('trend-stem');
+      stem.setAttribute('x1', x.toFixed(2));
+      stem.setAttribute('x2', x.toFixed(2));
+      stem.setAttribute('y1', y.toFixed(2));
+      stem.setAttribute('y2', '142');
+      svg.append(stem);
+    }
+    if (known.length === 1) {
+      const ray = document.createElementNS(namespace, 'line');
+      ray.classList.add('trend-single-ray');
+      ray.setAttribute('x1', '0');
+      ray.setAttribute('x2', '1000');
+      ray.setAttribute('y1', y.toFixed(2));
+      ray.setAttribute('y2', y.toFixed(2));
+      svg.append(ray);
+    }
     const dot = document.createElementNS(namespace, 'circle');
     dot.classList.add('trend-dot');
     dot.setAttribute('cx', x.toFixed(2));
     dot.setAttribute('cy', y.toFixed(2));
-    dot.setAttribute('r', '2.5');
+    dot.setAttribute('r', known.length === 1 ? '3.5' : '2.6');
     const title = document.createElementNS(namespace, 'title');
     title.textContent = `${formatTime(point.time, true)} · ${formatCacheRate(point.cacheHitRate)}`;
     dot.append(title);
@@ -1891,30 +1952,50 @@ function renderTrend() {
   appendSegment();
   const axis = document.createElement('div');
   axis.className = 'trend-axis';
+  const startLabel = formatTime(points[0].time, true);
+  const endLabel = formatTime(points.at(-1).time, true);
   axis.append(
-    Object.assign(document.createElement('span'), { textContent: formatTime(points[0].time, true) }),
-    Object.assign(document.createElement('span'), { textContent: formatTime(points.at(-1).time, true) }),
+    Object.assign(document.createElement('span'), { textContent: startLabel }),
+    Object.assign(document.createElement('span'), { textContent: points.length === 1 || endLabel === startLabel ? '当前采集窗口' : endLabel }),
   );
   elements.trendChart.append(yAxis, svg, axis);
-  // 叠加层：稀疏数据（≤8 点）直接标数值；悬停十字准线与提示由 trendPointer 驱动。
+  // 叠加层：稀疏数据（≤8 点）直接标数值；末点信标光环 + 悬停十字准线与玻璃气泡。
   const overlay = document.createElement('div');
   overlay.className = 'trend-overlay';
   overlay.setAttribute('aria-hidden', 'true');
+  const scan = document.createElement('i');
+  scan.className = 'trend-scan';
+  overlay.append(scan);
   if (state.trendPlot.length <= 8) {
     for (const plotted of state.trendPlot) {
       const tag = document.createElement('span');
-      tag.className = 'trend-value-label';
+      const tagClasses = ['trend-value-label'];
+      if (plotted.yRatio > 0.82) tagClasses.push('is-low');
+      else if (plotted.yRatio < 0.18) tagClasses.push('is-high');
+      if (plotted.xRatio <= 0.08) tagClasses.push('is-edge-left');
+      else if (plotted.xRatio >= 0.92) tagClasses.push('is-edge-right');
+      tag.className = tagClasses.join(' ');
       tag.textContent = plotted.rate;
       tag.style?.setProperty('--tx', `${(plotted.xRatio * 100).toFixed(2)}%`);
       tag.style?.setProperty('--ty', `${(plotted.yRatio * 100).toFixed(2)}%`);
       overlay.append(tag);
     }
   }
+  const latestPlot = state.trendPlot.at(-1);
+  if (latestPlot) {
+    const beacon = document.createElement('i');
+    beacon.className = state.trendPlot.length === 1 ? 'trend-beacon is-single' : 'trend-beacon';
+    beacon.style?.setProperty('--bx', `${(latestPlot.xRatio * 100).toFixed(2)}%`);
+    beacon.style?.setProperty('--by', `${(latestPlot.yRatio * 100).toFixed(2)}%`);
+    overlay.append(beacon);
+  }
   const cursor = document.createElement('i');
   cursor.className = 'trend-cursor';
+  const cursorDot = document.createElement('i');
+  cursorDot.className = 'trend-cursor-dot';
   const tip = document.createElement('b');
   tip.className = 'trend-tip';
-  overlay.append(cursor, tip);
+  overlay.append(cursor, cursorDot, tip);
   elements.trendChart.append(overlay);
 }
 
@@ -2060,7 +2141,7 @@ function tokenGrid(log) {
   ];
   for (const [label, value, className, arrow] of values) {
     const item = document.createElement('span');
-    item.className = `token-${className}`;
+    const classes = [`token-${className}`];
     const name = document.createElement('em');
     name.textContent = arrow || label;
     if (arrow) {
@@ -2073,10 +2154,18 @@ function tokenGrid(log) {
       amount.textContent = formatCacheRate(rate) || '—';
       item.title = rate === null ? '缺少有效的缓存读取量或总输入量'
         : `缓存读取 ${decimal.format(read)} / 总输入 ${decimal.format(total)} Token`;
+      if (rate === null) classes.push('is-empty');
+      else if (rate === 0) classes.push('is-zero');
+      else if (rate >= 0.7) classes.push('is-hit-high');
+      else if (rate >= 0.3) classes.push('is-hit-mid');
+      else classes.push('is-hit-low');
     } else {
       amount.textContent = formatTokens(value) || '—';
+      if (Number.isFinite(value) && value > 0) classes.push('is-active');
+      else classes.push('is-zero');
       if (log.cacheReadInferred && className === 'input') amount.title = '上游没有返回缓存读取数，按全部未命中计';
     }
+    item.className = classes.join(' ');
     item.append(name, amount);
     wrapper.append(item);
   }
@@ -2137,10 +2226,12 @@ function renderRequests() {
   const logs = data?.items || [];
   elements.requestBody.replaceChildren();
   const maxDuration = Math.max(1, ...logs.map((log) => (Number.isFinite(log.durationMs) ? log.durationMs : 0)));
-  for (const log of logs) {
+  for (let rowIndex = 0; rowIndex < logs.length; rowIndex += 1) {
+    const log = logs[rowIndex];
     const row = document.createElement('tr');
     const family = (log.model && providerLabelFamily[modelProviderOf({ models: [log.model] })]) || log.providerFamily || 'unknown';
     row.className = `${log.kind === 'error' ? 'request-error-row' : 'request-success-row'} request-family-${family}`;
+    row.style?.setProperty('--row-i', String(Math.min(rowIndex, 15)));
     applyChannelColor(row, log.channelId, log.providerFamily);
     const cost = cell(costNode(log), 'estimate request-cost');
     if (log.kind === 'success') {
@@ -2300,6 +2391,11 @@ function openRequestDetail(log, trigger = null) {
     list.append(term, description);
   }
   $('#request-detail-subtitle').textContent = `${log.channelName || '未知渠道'} · ${log.model || '未知模型'}`;
+  const detailArt = $('#request-detail-art');
+  if (detailArt) {
+    const family = isError ? 'unknown' : personaId(modelProviderOf({ models: [log.model] }) === 'unknown' ? log.providerFamily : modelProviderOf({ models: [log.model] }));
+    detailArt.src = `/assets/personas/${family}-portrait.webp?v=fullbody-20261201`;
+  }
   state.requestDetailTrigger = trigger;
   if (!elements.requestDetailDialog.open) elements.requestDetailDialog.showModal();
 }
@@ -2500,6 +2596,7 @@ function render() {
   if (contextTime) contextTime.textContent = `更新于 ${formatTime(data.generatedAt)}`;
   for (const name of pageNames) state.pageDirty[name] = true;
   state.renderedPeriodKey = state.periodKey;
+  if (typeof syncMotaiMascots === 'function') syncMotaiMascots();
   renderPage(state.page || 'overview');
 }
 
@@ -3510,6 +3607,11 @@ for (const [index, tab] of settingsPageTabs.entries()) {
 
 elements.settingsWalletRefresh.addEventListener('click', refreshAllWallets);
 $('#settings-enable-effects').addEventListener('change', (event) => setEffectsEnabled(event.target.checked));
+$('#effects-toggle')?.addEventListener('click', () => {
+  const next = !effectsEnabled();
+  setEffectsEnabled(next);
+  showToast(next ? '已开启墨台视觉特效' : '已关闭特效，切回静谧模式');
+});
 $('#close-request-detail').addEventListener('click', () => elements.requestDetailDialog.close());
 elements.requestDetailDialog.addEventListener('click', (event) => {
   if (event.target === elements.requestDetailDialog) elements.requestDetailDialog.close();
@@ -3595,15 +3697,9 @@ elements.channelSettingsDialog.addEventListener('click', (event) => {
 $('#fetch-models-button').addEventListener('click', fetchUpstreamModels);
 $('#channel-form').addEventListener('submit', createChannel);
 
-// ---- 默认轻量；装饰特效按浏览器选择开启，系统减少动态优先 ----
-const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-
-function motionReduced() {
-  return Boolean(reducedMotionQuery?.matches) || document.documentElement.dataset.motion === 'reduce';
-}
-
+// ---- 当前浏览器的开关是动效的唯一偏好，默认关闭 ----
 function effectsEnabled() {
-  return document.documentElement.dataset.effects === 'on' && !motionReduced();
+  return document.documentElement.dataset.effects === 'on';
 }
 
 function syncEffects() {
@@ -3617,7 +3713,13 @@ function syncEffects() {
 function setEffectsEnabled(enabled) {
   if (enabled) document.documentElement.dataset.effects = 'on';
   else delete document.documentElement.dataset.effects;
-  $('#settings-enable-effects').checked = enabled;
+  const checkbox = $('#settings-enable-effects');
+  checkbox.checked = enabled;
+  const toggle = $('#effects-toggle');
+  if (toggle && toggle !== checkbox && typeof toggle.setAttribute === 'function') {
+    toggle.setAttribute('aria-pressed', String(enabled));
+    toggle.classList?.toggle('is-on', enabled);
+  }
   try { window.localStorage.setItem('motai-effects', enabled ? 'on' : 'off'); } catch {}
   syncEffects();
 }
@@ -3626,15 +3728,48 @@ function initEffectsSetting() {
   let enabled = false;
   try { enabled = window.localStorage.getItem('motai-effects') === 'on'; } catch {}
   if (enabled) document.documentElement.dataset.effects = 'on';
-  $('#settings-enable-effects').checked = enabled;
-  reducedMotionQuery?.addEventListener?.('change', syncEffects);
+  const checkbox = $('#settings-enable-effects');
+  checkbox.checked = enabled;
+  const toggle = $('#effects-toggle');
+  if (toggle && toggle !== checkbox && typeof toggle.setAttribute === 'function') {
+    toggle.setAttribute('aria-pressed', String(enabled));
+    toggle.classList?.toggle('is-on', enabled);
+  }
   document.addEventListener('visibilitychange', syncEffects);
+}
+
+// 开启特效时为概览指标卡与面板提供克制的青瓷玉光指针随动（关闭即零开销）。
+function initCardSpotlight() {
+  let activeCard = null;
+  document.addEventListener('pointermove', (event) => {
+    if (!effectsEnabled() || event.pointerType === 'touch') return;
+    const card = event.target?.closest?.('.metric, .panel, .settings-card');
+    if (activeCard && activeCard !== card) {
+      activeCard.classList.remove('is-lit');
+      activeCard = null;
+    }
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    card.style.setProperty('--mx', `${(event.clientX - rect.left).toFixed(1)}px`);
+    card.style.setProperty('--my', `${(event.clientY - rect.top).toFixed(1)}px`);
+    if (activeCard !== card) {
+      card.classList.add('is-lit');
+      activeCard = card;
+    }
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => {
+    if (activeCard) {
+      activeCard.classList.remove('is-lit');
+      activeCard = null;
+    }
+  });
 }
 
 function animatePersonaTap(event) {
   const avatar = event.target.closest?.('.duty-seat')?.querySelector('.persona-avatar')
     || event.target.closest?.('.persona-avatar');
-  if (!avatar || avatar.matches('.persona-portrait') || motionReduced() || !avatar.animate) return;
+  if (!avatar || avatar.matches('.persona-portrait') || !effectsEnabled() || !avatar.animate) return;
   for (const animation of avatar.getAnimations()) animation.cancel();
   avatar.classList.add('persona-tapping');
   const animation = avatar.animate([
@@ -3771,7 +3906,7 @@ $('#request-filter-reset')?.addEventListener('click', () => {
   syncFilters();
   state.requestPage = 1;
   renderActiveFilters();
-  window.scrollTo({ top: 0, behavior: motionReduced() ? 'instant' : 'smooth' });
+  window.scrollTo({ top: 0, behavior: effectsEnabled() ? 'smooth' : 'instant' });
   loadRequests({ quiet: false });
 });
 
@@ -3899,7 +4034,16 @@ function createStarMap(env) {
     return env.enabled() && env.isVisible() && env.isActive() && model.pools.length > 0;
   }
 
-  // 轻量模式固定轨道；开启特效后恢复原有自转。
+  const stardust = Array.from({ length: 44 }, (_, index) => ({
+    x: ((index * 0.618034 + 0.13) % 1),
+    y: ((index * 0.381966 + 0.29) % 1),
+    r: 0.65 + (index % 4) * 0.34,
+    phase: index * 1.37,
+    speed: 0.0012 + (index % 5) * 0.00035,
+    tone: index % 5 === 0 ? 'rgba(127, 209, 185,' : index % 5 === 1 ? 'rgba(142, 191, 234,' : 'rgba(243, 239, 231,',
+  }));
+
+  // 轻量模式固定轨道；开启特效后恢复青瓷玄天星轨仪自转。
   function layout(t) {
     const ringR = Math.max(60, Math.min(view.width * 0.34, view.height * 0.55));
     const count = model.pools.length;
@@ -3907,24 +4051,75 @@ function createStarMap(env) {
     const lines = [];
     const core = project(0, 0, 0, ringR);
     model.pools.forEach((pool, i) => {
-      const a = (i / count) * Math.PI * 2 + t * 0.00006;
+      const a = (i / count) * Math.PI * 2 + t * 0.0001;
       const px = Math.cos(a) * ringR, pz = Math.sin(a) * ringR;
       pool.pos = { x: px, y: 0, z: pz };
       const p = project(px, 0, pz, ringR);
       const color = (channelColors[pool.family] || channelColors.unknown)[0];
       items.push({ kind: 'pool', ref: pool, sx: p.sx, sy: p.sy, z: p.z, r: (9 + 6 * Math.sqrt(pool.requests / model.maxPoolRequests)) * p.depth, color, label: pool.name });
-      lines.push([core, p, 0.14]);
+      lines.push([core, p, 0.16, pool.name, color]);
       const m = pool.channels.length;
       const rs = ringR * (m > 4 ? 0.3 : 0.24);
       pool.channels.forEach((channel, j) => {
-        const b = (j / m) * Math.PI * 2 + t * 0.00022 + i;
+        const b = (j / m) * Math.PI * 2 + t * 0.00032 + i;
         channel.pos = { x: px + Math.cos(b) * rs, y: Math.sin(b) * rs * 0.5, z: pz + Math.sin(b) * rs * 0.85 };
         const c = project(channel.pos.x, channel.pos.y, channel.pos.z, ringR);
         items.push({ kind: 'channel', ref: channel, pool, sx: c.sx, sy: c.sy, z: c.z, r: (3 + 8 * Math.sqrt(channel.requests / model.maxRequests)) * c.depth, color: starColors[channel.health] });
-        lines.push([p, c, 0.1]);
+        lines.push([p, c, 0.11, pool.name, starColors[channel.health]]);
       });
     });
     return { ringR, core, items, lines };
+  }
+
+  function drawStardust(t) {
+    for (const star of stardust) {
+      const driftX = (star.x * view.width + Math.sin(t * 0.00018 + star.phase) * 9 + view.width) % view.width;
+      const driftY = (star.y * view.height + Math.cos(t * 0.00015 + star.phase) * 6 + view.height) % view.height;
+      const alpha = 0.14 + 0.32 * (0.5 + 0.5 * Math.sin(t * star.speed + star.phase));
+      ctx.fillStyle = `${star.tone} ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(driftX, driftY, star.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawAstrolabe(t, ringR) {
+    const outerR = ringR * 1.18;
+    const innerR = ringR * 0.36;
+    const rotOuter = -t * 0.000045;
+    const rotInner = t * 0.00014;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 7]);
+    ctx.strokeStyle = 'rgba(127, 209, 185, 0.16)';
+    ctx.beginPath();
+    for (let i = 0; i <= 72; i += 1) {
+      const a = (i / 72) * Math.PI * 2 + rotOuter;
+      const q = project(Math.cos(a) * outerR, 0, Math.sin(a) * outerR, ringR);
+      if (i === 0) ctx.moveTo(q.sx, q.sy); else ctx.lineTo(q.sx, q.sy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(127, 209, 185, 0.22)';
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * Math.PI * 2 + rotOuter;
+      const q1 = project(Math.cos(a) * (outerR - 6), 0, Math.sin(a) * (outerR - 6), ringR);
+      const q2 = project(Math.cos(a) * (outerR + 4), 0, Math.sin(a) * (outerR + 4), ringR);
+      ctx.beginPath();
+      ctx.moveTo(q1.sx, q1.sy);
+      ctx.lineTo(q2.sx, q2.sy);
+      ctx.stroke();
+    }
+    ctx.setLineDash([8, 10]);
+    ctx.strokeStyle = 'rgba(142, 191, 234, 0.20)';
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i += 1) {
+      const a = (i / 48) * Math.PI * 2 + rotInner;
+      const q = project(Math.cos(a) * innerR, 0, Math.sin(a) * innerR, ringR);
+      if (i === 0) ctx.moveTo(q.sx, q.sy); else ctx.lineTo(q.sx, q.sy);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   function drawParticles(t, ringR) {
@@ -3938,20 +4133,49 @@ function createStarMap(env) {
           const copperShare = channel.costKnown && model.maxCost > 0 ? channel.cost / model.maxCost : 0;
           for (let i = 0; i < amount && particles.length < cap; i += 1) {
             serial += 1;
-            particles.push({ pool, channel, phase: (serial * 0.618034) % 1, speed: 0.00005 + ((serial * 0.37) % 1) * 0.00004, copper: i / amount < copperShare });
+            particles.push({ pool, channel, phase: (serial * 0.618034) % 1, speed: 0.00009 + ((serial * 0.37) % 1) * 0.00007, copper: i / amount < copperShare });
           }
         }
       }
     }
+    const sample = (particle, p) => {
+      const wrapped = ((p % 1) + 1) % 1;
+      const from = wrapped < 0.5 ? { x: 0, y: 0, z: 0 } : particle.pool.pos;
+      const to = wrapped < 0.5 ? particle.pool.pos : particle.channel.pos;
+      const k = wrapped < 0.5 ? wrapped * 2 : (wrapped - 0.5) * 2;
+      return project(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k, from.z + (to.z - from.z) * k, ringR);
+    };
     for (const particle of particles) {
       const p = (particle.phase + t * particle.speed) % 1;
-      const from = p < 0.5 ? { x: 0, y: 0, z: 0 } : particle.pool.pos;
-      const to = p < 0.5 ? particle.pool.pos : particle.channel.pos;
-      const k = p < 0.5 ? p * 2 : (p - 0.5) * 2;
-      const q = project(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k, from.z + (to.z - from.z) * k, ringR);
-      ctx.fillStyle = particle.copper ? 'rgba(160, 211, 115, 0.95)' : 'rgba(243, 239, 231, 0.55)';
+      const head = sample(particle, p);
+      const mid = sample(particle, p - 0.022);
+      const tail = sample(particle, p - 0.048);
+      const sameLeg = (p >= 0.05 && p < 0.5) || p >= 0.55;
+      if (sameLeg) {
+        ctx.strokeStyle = particle.copper ? 'rgba(233, 212, 103, 0.24)' : 'rgba(127, 209, 185, 0.22)';
+        ctx.lineWidth = Math.max(0.8, 1.3 * head.depth);
+        ctx.beginPath();
+        ctx.moveTo(tail.sx, tail.sy);
+        ctx.lineTo(mid.sx, mid.sy);
+        ctx.stroke();
+        ctx.strokeStyle = particle.copper ? 'rgba(160, 211, 115, 0.58)' : 'rgba(142, 191, 234, 0.52)';
+        ctx.lineWidth = Math.max(1.1, 1.9 * head.depth);
+        ctx.beginPath();
+        ctx.moveTo(mid.sx, mid.sy);
+        ctx.lineTo(head.sx, head.sy);
+        ctx.stroke();
+      }
+      const halo = ctx.createRadialGradient(head.sx, head.sy, 0.3, head.sx, head.sy, 5.2 * head.depth);
+      halo.addColorStop(0, particle.copper ? 'rgba(233, 212, 103, 0.95)' : 'rgba(180, 240, 224, 0.92)');
+      halo.addColorStop(0.45, particle.copper ? 'rgba(160, 211, 115, 0.35)' : 'rgba(127, 209, 185, 0.32)');
+      halo.addColorStop(1, 'rgba(127, 209, 185, 0)');
+      ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(q.sx, q.sy, 1.5 * q.depth, 0, Math.PI * 2);
+      ctx.arc(head.sx, head.sy, 5.2 * head.depth, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = particle.copper ? 'rgba(248, 238, 178, 0.98)' : 'rgba(243, 248, 246, 0.95)';
+      ctx.beginPath();
+      ctx.arc(head.sx, head.sy, 1.7 * head.depth, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -3966,8 +4190,12 @@ function createStarMap(env) {
     hits = [];
     if (!model.pools.length) return;
     const { ringR, core, items, lines } = layout(t);
+    if (animated) {
+      drawStardust(t);
+      drawAstrolabe(t, ringR);
+    }
     ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(243, 239, 231, 0.10)';
+    ctx.strokeStyle = animated ? 'rgba(127, 209, 185, 0.19)' : 'rgba(243, 239, 231, 0.10)';
     ctx.beginPath();
     for (let i = 0; i <= 96; i += 1) {
       const a = (i / 96) * Math.PI * 2;
@@ -3975,8 +4203,10 @@ function createStarMap(env) {
       if (i === 0) ctx.moveTo(q.sx, q.sy); else ctx.lineTo(q.sx, q.sy);
     }
     ctx.stroke();
-    for (const [a, b, alpha] of lines) {
-      ctx.strokeStyle = `rgba(243, 239, 231, ${alpha})`;
+    for (const [a, b, alpha, poolName, beamColor] of lines) {
+      const hot = (hover && ((hover.kind === 'pool' ? hover.ref.name : hover.pool?.name) === poolName)) || highlightedPools.has(poolName);
+      ctx.strokeStyle = hot && animated ? beamColor : `rgba(243, 239, 231, ${hot ? Math.min(0.45, alpha * 2.4) : alpha})`;
+      ctx.lineWidth = hot && animated ? 1.6 : 1;
       ctx.beginPath();
       ctx.moveTo(a.sx, a.sy);
       ctx.lineTo(b.sx, b.sy);
@@ -3986,6 +4216,16 @@ function createStarMap(env) {
     items.sort((left, right) => left.z - right.z);
     for (const item of items) {
       const active = (hover && hover.ref === item.ref) || highlightedPools.has(item.kind === 'pool' ? item.ref.name : item.pool.name);
+      if (animated && (item.kind === 'pool' || active)) {
+        const auraR = item.r * (active ? 2.8 : 2.1);
+        const aura = ctx.createRadialGradient(item.sx, item.sy, item.r * 0.3, item.sx, item.sy, auraR);
+        aura.addColorStop(0, active ? 'rgba(127, 209, 185, 0.42)' : 'rgba(142, 191, 234, 0.22)');
+        aura.addColorStop(1, 'rgba(127, 209, 185, 0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(item.sx, item.sy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.fillStyle = item.color;
       ctx.globalAlpha = item.kind === 'channel' && item.ref.health === 'disabled' ? 0.55 : 1;
       ctx.beginPath();
@@ -4007,14 +4247,35 @@ function createStarMap(env) {
       }
       hits.push({ ...item });
     }
-    const pulse = animated ? 1 + Math.sin(t * 0.002) * 0.08 : 1;
-    const glow = ctx.createRadialGradient(core.sx, core.sy, 2, core.sx, core.sy, 30 * pulse);
-    glow.addColorStop(0, 'rgba(127, 209, 185, 0.95)');
-    glow.addColorStop(0.45, 'rgba(127, 209, 185, 0.28)');
+    const pulse = animated ? 1 + Math.sin(t * 0.0026) * 0.12 : 1;
+    if (animated) {
+      for (let wave = 0; wave < 2; wave += 1) {
+        const phase = ((t * 0.00032) + wave * 0.5) % 1;
+        const rippleR = 13 + phase * 46;
+        const rippleAlpha = (1 - phase) * (1 - phase) * 0.42;
+        ctx.strokeStyle = `rgba(127, 209, 185, ${rippleAlpha.toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(core.sx, core.sy, rippleR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const spin = t * 0.0012;
+      ctx.strokeStyle = 'rgba(151, 220, 200, 0.58)';
+      ctx.lineWidth = 1.5;
+      for (let arcIndex = 0; arcIndex < 2; arcIndex += 1) {
+        const startAngle = spin + arcIndex * Math.PI;
+        ctx.beginPath();
+        ctx.arc(core.sx, core.sy, 16, startAngle, startAngle + 0.95);
+        ctx.stroke();
+      }
+    }
+    const glow = ctx.createRadialGradient(core.sx, core.sy, 2, core.sx, core.sy, 32 * pulse);
+    glow.addColorStop(0, 'rgba(151, 220, 200, 0.98)');
+    glow.addColorStop(0.45, 'rgba(127, 209, 185, 0.34)');
     glow.addColorStop(1, 'rgba(127, 209, 185, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(core.sx, core.sy, 30 * pulse, 0, Math.PI * 2);
+    ctx.arc(core.sx, core.sy, 32 * pulse, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#97dcc8';
     ctx.lineWidth = 2;
@@ -4128,11 +4389,14 @@ const starState = { map: null, visible: true };
 const dutyState = { selected: null, entries: [] };
 
 function dutyEntries(channels) {
-  return PERSONAS.map((persona) => {
+  const items = PERSONAS.map((persona) => {
     const members = channels.filter((channel) => groupPersonas(channel.routingPool || modelProviderOf(channel), [channel],
       (model) => modelProviderOf({ models: [model] })).some(({ id }) => id === persona.id));
     return { ...persona, channels: members, pools: [...new Set(members.map((channel) => channel.routingPool || channel.type || '其他'))] };
   }).filter((entry) => entry.channels.length);
+  if (!channels.length) return items;
+  const overview = { id: 'motai', label: '墨台', token: 'accent', channels, pools: [], isOverview: true };
+  return [overview, ...items.filter((entry) => entry.id !== 'unknown')];
 }
 
 function renderDutyDetail() {
@@ -4153,7 +4417,10 @@ function renderDutyDetail() {
       copy.append(title, document.createElement('p'));
       detail.replaceChildren(createPersonaAvatar(document, entry.id, { portrait: true }), copy);
     }
-    const status = `${entry.channels.length} 个渠道 · ${entry.channels.filter((channel) => channel.enabled).length} 启用`;
+    const enabledCount = entry.channels.filter((channel) => channel.enabled).length;
+    const status = entry.isOverview
+      ? `总控值守 · ${enabledCount}/${entry.channels.length} 启用`
+      : `${entry.channels.length} 个渠道 · ${enabledCount} 启用`;
     const description = detail.querySelector('p');
     if (description.textContent !== status) description.textContent = status;
   }
@@ -4203,7 +4470,7 @@ function goToPool(poolName) {
   // showPage 会同步还原滚动位置，等它完成后再滚到该池分组。
   window.requestAnimationFrame(() => {
     const row = [...document.querySelectorAll('.channel-group-row')].find((item) => item.dataset.pool === poolName);
-    row?.scrollIntoView({ block: 'start', behavior: motionReduced() ? 'auto' : 'smooth' });
+    row?.scrollIntoView({ block: 'start', behavior: effectsEnabled() ? 'smooth' : 'auto' });
   });
 }
 
@@ -4248,6 +4515,7 @@ function ensureStarMap() {
 function updateStarMap() {
   const map = ensureStarMap();
   renderDutyRoster(state.overview?.channels || []);
+  if (typeof syncMotaiMascots === 'function') syncMotaiMascots();
   if (!map || !state.overview) return;
   const model = buildStarModel(state.overview.channels || []);
   $('#starmap-summary').textContent = starSummary(model);
@@ -4257,13 +4525,107 @@ function updateStarMap() {
   map.start();
 }
 
+// ---- 墨台看板娘联动（设置页主理人横幅 + 右下角可收起 Q 版小伴侣） ----
+const MOTAI_CHIBI_URL = '/motai-chibi.webp';
+const MOTAI_AVATAR_URL = '/motai-mascot.webp';
+
+function syncMotaiMascots() {
+  const data = state.overview;
+  const channels = data?.channels || [];
+  const enabledCount = channels.filter((item) => item.enabled).length;
+  const poolsCount = new Set(channels.map((item) => item.routingPool || item.type || '其他')).size;
+  const errors = data?.metrics?.errorCount || 0;
+  const gen = state.gatewayStatus?.servingGen;
+  const callersCount = state.gatewayConfig?.callers?.length;
+
+  const settingsMeta = $('#motai-settings-meta');
+  if (settingsMeta) {
+    const parts = [];
+    if (gen) parts.push(`网关 gen ${gen}`);
+    if (channels.length) parts.push(`${enabledCount}/${channels.length} 渠道启用`);
+    if (Number.isFinite(callersCount)) parts.push(`${callersCount} 把 API 密钥`);
+    settingsMeta.textContent = parts.join(' · ');
+  }
+
+  const bubbleText = $('#motai-companion-text');
+  const bubbleJump = $('#motai-companion-jump');
+  if (bubbleText) {
+    if (!channels.length) {
+      bubbleText.textContent = '墨台已就绪，去渠道页添加上游就可以开始路由啦。';
+    } else if (errors > 0) {
+      bubbleText.textContent = `本周期记录到 ${errors} 次上游错误，目前 ${enabledCount}/${channels.length} 个渠道在线。`;
+    } else {
+      bubbleText.textContent = `全部 ${enabledCount}/${channels.length} 个渠道顺畅运行中，${poolsCount} 个厂商池随时待命。`;
+    }
+  }
+  if (bubbleJump) bubbleJump.hidden = !(errors > 0);
+}
+
+function initMotaiMascots() {
+  const companion = $('#motai-companion');
+  const trigger = $('#motai-companion-trigger');
+  const bubble = $('#motai-companion-bubble');
+  const hideBtn = $('#motai-companion-hide');
+  const jumpBtn = $('#motai-companion-jump');
+  const companionImg = $('#motai-companion-img');
+  if (!companion || !trigger || !bubble) return;
+
+  const setCollapsed = (collapsed) => {
+    companion.dataset.collapsed = collapsed ? 'true' : 'false';
+    if (companionImg) companionImg.src = collapsed ? MOTAI_AVATAR_URL : MOTAI_CHIBI_URL;
+    trigger.title = collapsed ? '展开 Q 版小墨台' : '点击与 Q 版小墨台互动';
+    if (collapsed) {
+      bubble.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+    try { window.localStorage.setItem('motai_companion_collapsed', collapsed ? '1' : '0'); } catch {}
+  };
+  let initialCollapsed = false;
+  try { initialCollapsed = window.localStorage.getItem('motai_companion_collapsed') === '1'; } catch {}
+  setCollapsed(initialCollapsed);
+
+  trigger.addEventListener('click', () => {
+    if (companion.dataset.collapsed === 'true') {
+      setCollapsed(false);
+      syncMotaiMascots();
+      bubble.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      return;
+    }
+    const nextOpen = bubble.hidden;
+    if (nextOpen) syncMotaiMascots();
+    bubble.hidden = !nextOpen;
+    trigger.setAttribute('aria-expanded', String(nextOpen));
+  });
+  hideBtn?.addEventListener('click', () => setCollapsed(true));
+  jumpBtn?.addEventListener('click', () => {
+    bubble.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    $('#view-upstream-errors')?.click();
+  });
+  document.addEventListener('click', (event) => {
+    if (!bubble.hidden && !companion.contains(event.target)) {
+      bubble.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !bubble.hidden) {
+      bubble.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
 // ---- 价格页等距立柱：DOM 常驻，切换渠道/模型时只改 --h（transform 过渡升降） ----
 initEffectsSetting();
+initCardSpotlight();
+initMotaiMascots();
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
 window.addEventListener('hashchange', routeFromHash);
 routeFromHash();
 
-loadGatewayConfiguration().then(() => refresh()).catch((error) => {
+loadGatewayConfiguration().then(() => { syncMotaiMascots(); return refresh(); }).catch((error) => {
   elements.connection.textContent = '网关模式核对失败';
   showToast(error.message, 'error');
 });

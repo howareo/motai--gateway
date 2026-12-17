@@ -161,7 +161,7 @@ const starChannels = [
   { id: '3', name: 'Gamma', enabled: false, state: 'disabled', routingPool: 'Claude', requests: 0, estimatedCost: 0 },
 ];
 
-test('star map: default and system-reduced motion stay static, updating only on changes', () => {
+test('star map: disabled effects stay static, updating only on changes', () => {
   for (const options of [{}, { enabled: true, reduced: true }]) {
   const { env, calls } = starEnvironment(options);
   const context = starContext(env);
@@ -335,34 +335,29 @@ test('motion: metrics show their final amount immediately without losing money f
   assert.doesNotMatch(app, /tiltCard|untiltCards/);
 });
 
-test('motion: opt-in preference persists, storage errors are harmless, and system reduction wins', () => {
+test('motion: opt-in preference persists, storage errors are harmless, and explicit choice wins over system reduction', () => {
   for (const stored of [null, 'on', 'off', 'invalid', 'blocked']) {
     const checkbox = {};
     const listeners = {};
     const writes = [];
     const root = { dataset: {} };
-    const query = { matches: false, addEventListener: (_name, handler) => { listeners.system = handler; } };
     let finished = 0;
     let stopped = 0;
     const context = vm.createContext({
       document: { documentElement: root, hidden: false, querySelectorAll: () => [{}], addEventListener: (name, handler) => { listeners[name] = handler; } },
-      window: { localStorage: { getItem() { if (stored === 'blocked') throw Error('storage blocked'); return stored; }, setItem(...args) { if (stored === 'blocked') throw Error('storage blocked'); writes.push(args); } } },
-      $: () => checkbox, reducedMotionQuery: query, finishNumberRoll() { finished += 1; },
+      window: { matchMedia: () => ({ matches: true }), localStorage: { getItem() { if (stored === 'blocked') throw Error('storage blocked'); return stored; }, setItem(...args) { if (stored === 'blocked') throw Error('storage blocked'); writes.push(args); } } },
+      $: () => checkbox, finishNumberRoll() { finished += 1; },
       starState: { map: { stop() { stopped += 1; }, start() {} } },
     });
-    vm.runInContext(['motionReduced', 'effectsEnabled', 'syncEffects', 'setEffectsEnabled', 'initEffectsSetting'].map(productionFunction).join('\n'), context);
+    vm.runInContext(['effectsEnabled', 'syncEffects', 'setEffectsEnabled', 'initEffectsSetting'].map(productionFunction).join('\n'), context);
     context.initEffectsSetting();
     assert.equal(checkbox.checked, stored === 'on');
     assert.equal(context.effectsEnabled(), stored === 'on');
     context.setEffectsEnabled(true);
     assert.equal(checkbox.checked, true);
     assert.equal(context.effectsEnabled(), true);
-    query.matches = true;
-    listeners.system();
-    assert.equal(context.effectsEnabled(), false);
-    assert.equal(finished, 1, 'system reduction finishes number rolls');
-    query.matches = false;
     context.setEffectsEnabled(false);
+    assert.equal(finished, 1, 'turning effects off finishes number rolls');
     assert.equal(checkbox.checked, false);
     assert.equal(context.effectsEnabled(), false);
     assert.ok(stopped > 0);
@@ -410,16 +405,15 @@ test('motion: number rolls are opt-in, settle exactly, and cancel without stale 
   assert.equal(frames.size, 0);
 });
 
-test('motion: decorative CSS is opt-in while interaction and reduced-motion feedback remain', () => {
+test('motion: CSS and JS use the same opt-in switch regardless of OS preference', () => {
   const effectBlock = css.slice(css.indexOf('/* 原有装饰特效'));
-  assert.match(effectBlock, /@media \(prefers-reduced-motion: no-preference\)/);
+  assert.doesNotMatch(app + css, /prefers-reduced-motion|data-motion|dataset\.motion/);
   for (const line of css.split('\n').filter((line) => /animation: (?:page-z|gauge-in|bar-grow|trend-reveal|dot-in|wf-grow|pulse-red|shimmer|breathe)/.test(line))) {
     assert.match(line, /:root\[data-effects="on"\]/);
   }
-  assert.match(effectBlock, /:root\[data-effects="on"\]:not\(\[data-motion="reduce"\]\) \.topbar/);
+  assert.match(effectBlock, /:root\[data-effects="on"\] \.topbar/);
   assert.match(css, /#refresh-button:disabled[^}]*animation: motai-spin/);
   assert.match(css, /\.probe-status\.probe-changed \{ animation: probe-changed/);
-  assert.match(productionFunction('animatePersonaTap'), /motionReduced\(\)/);
-  assert.match(css, /:root\[data-motion="reduce"\] \*,/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(productionFunction('animatePersonaTap'), /!effectsEnabled\(\)/);
+  assert.match(css, /:root:not\(\[data-effects="on"\]\) \*,/);
 });

@@ -61,12 +61,13 @@ test('starmap shows a full-body character by default and keeps selection and foc
     { routingPool: 'claude', enabled: false, models: [] },
   ];
   context.renderDutyRoster(channels);
-  assert.deepEqual(roster.children.map((button) => button.dataset.persona), ['anthropic', 'gemini', 'moonshot']);
+  assert.deepEqual(roster.children.map((button) => button.dataset.persona), ['motai', 'anthropic', 'gemini', 'moonshot']);
   assert.equal(detail.hidden, false);
-  assert.equal(detail.querySelector('img').src, '/assets/personas/anthropic-portrait.webp?v=fullbody-20261201');
+  assert.equal(detail.querySelector('img').src, '/assets/personas/unknown-portrait.webp?v=fullbody-20261201');
   assert.equal(roster.children[0].getAttribute('aria-pressed'), 'true');
   assert.equal(detail.querySelector('button'), null, 'the integrated character has no popup close action');
-  const button = roster.children[1];
+  assert.deepEqual(highlights.at(-1), [], 'motai flagship overview keeps full panoramic star map');
+  const button = roster.children[2];
   button.focus();
   await button.dispatch('click');
   assert.equal(button.getAttribute('aria-pressed'), 'true');
@@ -75,7 +76,7 @@ test('starmap shows a full-body character by default and keeps selection and foc
   assert.deepEqual(highlights.at(-1), ['custom']);
   const portrait = detail.querySelector('img');
   context.renderDutyRoster(channels.map((channel) => ({ ...channel, enabled: false, lastProbeSuccess: false })));
-  assert.equal(roster.children[1], button);
+  assert.equal(roster.children[2], button);
   assert.equal(document.activeElement, button);
   assert.equal(detail.querySelector('img'), portrait);
   assert.equal(detail.querySelector('p').textContent, '1 个渠道 · 0 启用');
@@ -84,6 +85,9 @@ test('starmap shows a full-body character by default and keeps selection and foc
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   assert.equal(document.activeElement, button);
   context.renderDutyRoster([channels[1]]);
+  assert.equal(detail.querySelector('img').src, '/assets/personas/unknown-portrait.webp?v=fullbody-20261201');
+  assert.deepEqual(highlights.at(-1), []);
+  await roster.children[1].dispatch('click');
   assert.equal(detail.querySelector('img').src, '/assets/personas/anthropic-portrait.webp?v=fullbody-20261201');
   assert.deepEqual(highlights.at(-1), ['claude']);
   context.renderDutyRoster([]);
@@ -92,14 +96,14 @@ test('starmap shows a full-body character by default and keeps selection and foc
   assert.deepEqual(highlights.at(-1), []);
 });
 
-test('persona clicks play one complete tap for touch or keyboard, without changing selection or ignoring reduced motion', () => {
+test('persona clicks play one complete tap for touch or keyboard, only when effects are on, without changing selection', () => {
   const { context, document, roster } = setup();
   context.renderDutyRoster([{ routingPool: 'gemini', enabled: true, models: ['gemini-3.8-flash'] }]);
   let reduced = false;
   let cancelled = 0;
   const calls = [];
   const resting = 'matrix(1, 0, 0, 1, 0, 0)';
-  context.motionReduced = () => reduced;
+  context.effectsEnabled = () => !reduced;
   context.window = { getComputedStyle: () => ({ transform: resting }) };
   vm.runInContext(functionSource('animatePersonaTap'), context);
   const avatar = roster.children[0].querySelector('.persona-avatar');
@@ -142,7 +146,7 @@ test('persona clicks play one complete tap for touch or keyboard, without changi
   portrait.animate = avatar.animate;
   context.animatePersonaTap({ target: portrait });
   context.animatePersonaTap({ target: document.createElement('div') });
-  assert.equal(calls.length, 3, 'reduced motion, portraits and unrelated clicks stay static');
+  assert.equal(calls.length, 3, 'disabled effects, portraits and unrelated clicks stay static');
   assert.match(app, /document\.addEventListener\('click', animatePersonaTap\)/);
   assert.match(css, /\.persona-avatar\.persona-tapping \{ transition: none; \}/);
 });
@@ -163,8 +167,8 @@ test('model labels preserve exact names and use request family only when the mod
 test('legacy protocol types do not override the configured model family, but still target the real star pool', () => {
   const { context } = setup();
   const entries = context.dutyEntries([{ type: 'openai', models: ['claude-sonnet-5-5'], enabled: true }]);
-  assert.deepEqual(Array.from(entries, (entry) => entry.id), ['anthropic']);
-  assert.deepEqual(Array.from(entries[0].pools), ['openai']);
+  assert.deepEqual(Array.from(entries, (entry) => entry.id), ['motai', 'anthropic']);
+  assert.deepEqual(Array.from(entries[1].pools), ['openai']);
 });
 
 test('integrated star map measures its canvas and offsets tooltips into the shared stage', () => {
@@ -175,7 +179,7 @@ test('integrated star map measures its canvas and offsets tooltips into the shar
   const tip = { style: { setProperty: (name, value) => { positions[name] = value; } } };
   const nodes = { '#starmap-canvas': canvas, '#starmap-stage': {}, '#starmap-tip': tip };
   const context = vm.createContext({ $: (selector) => nodes[selector], starState: { map: null }, effectsEnabled: () => false,
-    createStarMap: (env) => { environment = env; return {}; }, goToPool() {}, reducedMotionQuery: null,
+    createStarMap: (env) => { environment = env; return {}; }, goToPool() {},
     document: { addEventListener() {}, documentElement: {} }, MutationObserver: class { observe() {} },
     window: { devicePixelRatio: 2 } });
   vm.runInContext(functionSource('ensureStarMap'), context);
@@ -187,7 +191,7 @@ test('integrated star map measures its canvas and offsets tooltips into the shar
   assert.deepEqual(positions, { '--tip-x': '218px', '--tip-y': '100px' });
 });
 
-test('character UI retains a single channel tbody and supplies mobile and reduced-motion styling', () => {
+test('character UI retains a single channel tbody and supplies mobile and effects-off styling', () => {
   assert.equal((html.match(/id="channel-body"/g) || []).length, 1);
   assert.match(html, /id="duty-persona"[^>]*hidden/);
   const stage = html.slice(html.indexOf('id="starmap-stage"'), html.indexOf('id="starmap-summary"'));
@@ -196,10 +200,8 @@ test('character UI retains a single channel tbody and supplies mobile and reduce
   assert.match(css, /\.persona-portrait img \{ object-fit: contain;/);
   assert.match(css, /\.duty-persona \{[^}]*pointer-events: none;/);
   assert.match(css, /@media \(max-width: 719px\)[\s\S]*\.duty-seat \.persona-avatar, \.persona-stack \.persona-avatar \{ --persona-size: 32px; \}/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.persona-avatar \{ transform: none !important; \}/);
   assert.match(css, /\.persona-avatar \.persona-fallback\[hidden\] \{ display: none; \}/);
-  assert.match(css, /:root\[data-motion="reduce"\] \.probe-status\.probe-changed \{ animation: none; \}/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.probe-status\.probe-changed \{ animation: none; \}/);
+  assert.match(css, /:root:not\(\[data-effects="on"\]\) :is\(\.persona-avatar,[^}]+transform: none !important;/);
   assert.match(html, /id="duty-roster"[^>]*role="group"/);
   assert.match(app, /cell\(modelPersonaLabel\(log.model, log.providerFamily\), 'model-cell request-model'\)/);
 });

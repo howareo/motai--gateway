@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <title>墨台 · motai--gateway</title>
-  <link rel="icon" href="/motai-mark.svg" type="image/svg+xml">
+  <link rel="icon" href="/motai-mascot.webp" type="image/webp">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="topbar">
     <a class="product" href="#overview" aria-label="墨台控制台首页">
-      <span class="product-mark"><img src="/motai-mark.svg" alt="" width="28" height="28"></span>
+      <span class="product-mark"><img src="/motai-mascot.webp" alt="" width="34" height="34"></span>
       <span><strong>墨台</strong><small>New API Ops · Local</small></span>
     </a>
     <nav class="page-nav" aria-label="主要导航">
@@ -25,6 +25,7 @@
       <span id="overview-detail" class="update-time">正在读取数据</span>
     </div>
     <div class="topbar-actions">
+      <button id="effects-toggle" class="icon-command effects-toggle" type="button" aria-pressed="false" title="开启或关闭视觉特效" aria-label="开启或关闭视觉特效"><span class="effects-star" aria-hidden="true">✦</span><span class="effects-label">特效</span></button>
       <button id="refresh-button" class="icon-command" type="button" title="刷新数据" aria-label="刷新数据">↻</button>
       <i class="heartbeat" aria-hidden="true"></i>
     </div>
@@ -115,8 +116,8 @@
 
     <div id="page-channels" class="page" data-page-panel="channels" hidden>
     <section id="channels" class="section-block data-section">
-      <div class="section-heading">
-        <div><h2>上游渠道自动探活</h2><span id="channel-summary"></span></div>
+      <div class="section-heading channels-heading">
+        <div><img class="channels-chibi" src="/motai-chibi.webp" alt="" aria-hidden="true" width="32" height="32" decoding="async"><h2>上游渠道自动探活</h2><span id="channel-summary"></span></div>
         <div class="section-actions">
           <button id="channel-health-settings-button" class="button button-secondary" type="button">探活设置</button>
           <button id="wallet-refresh-all" class="icon-command" type="button" title="刷新全部上游余额" aria-label="刷新全部上游余额">↻</button>
@@ -129,7 +130,7 @@
           <thead><tr><th>渠道</th><th>模型</th><th>路由配置</th><th>成本倍率</th><th>折算模型价格</th><th>上游余额</th><th>自动探活</th><th>操作</th></tr></thead>
           <tbody id="channel-body"></tbody>
         </table>
-        <div id="channel-empty" class="empty-state" hidden>暂无渠道数据</div>
+        <div id="channel-empty" class="empty-state empty-state-mascot" hidden><img src="/motai-chibi.webp" alt="" aria-hidden="true" width="88" height="88" loading="lazy" decoding="async"><span>暂无渠道数据</span></div>
       </div>
     </section>
     </div>
@@ -138,7 +139,7 @@
     <section id="requests" class="section-block data-section requests-section">
       <i class="sticky-sentinel" data-sticky-sentinel="heading" aria-hidden="true"></i>
       <div class="section-heading requests-heading">
-        <div><h2>最近请求与上游错误</h2><strong id="request-summary" class="request-summary" aria-live="polite" hidden></strong><span class="request-subtitle">成功请求计成本，失败尝试保留原始错误</span></div>
+        <div><img class="requests-chibi" src="/motai-chibi.webp" alt="" aria-hidden="true" width="36" height="36" decoding="async"><h2>最近请求与上游错误</h2><strong id="request-summary" class="request-summary" aria-live="polite" hidden></strong><span class="request-subtitle">成功请求计成本，失败尝试保留原始错误</span></div>
         <div class="request-tools">
           <button id="request-filter-toggle" class="button button-secondary filter-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="request-filters">筛选<span id="request-filter-count" class="filter-count" hidden></span></button>
           <div id="request-filters" class="filters" role="group" aria-label="请求筛选">
@@ -163,7 +164,7 @@
           <thead><tr><th>时间</th><th>渠道 / 路径</th><th>模型</th><th>协议</th><th class="request-reasoning-heading">推理强度</th><th>Token 明细 / 错误</th><th>采购真实成本</th><th>延迟</th></tr></thead>
           <tbody id="request-body"></tbody>
         </table>
-        <div id="request-empty" class="empty-state" hidden>暂无符合条件的请求</div>
+        <div id="request-empty" class="empty-state empty-state-mascot" hidden><img src="/motai-chibi.webp" alt="" aria-hidden="true" width="88" height="88" loading="lazy" decoding="async"><span>暂无符合条件的请求</span></div>
         <nav id="request-pagination" class="request-pagination" aria-label="请求分页" hidden>
           <span id="request-page-summary"></span>
           <div class="pagination-controls">
@@ -180,7 +181,14 @@
 
     <div id="page-settings" class="page" data-page-panel="settings" hidden>
     <section id="settings" class="section-block data-section settings-page">
-      <div class="section-heading"><div><h2>设置</h2><span>API 密钥、模型价格与网关运行偏好</span></div></div>
+      <div class="section-heading settings-hero">
+        <div class="settings-hero-copy">
+          <h2>设置</h2>
+          <span>API 密钥、模型价格与网关运行偏好</span>
+          <p id="motai-settings-meta" class="settings-hero-meta"></p>
+        </div>
+        <img class="settings-hero-art" src="/assets/personas/unknown-portrait.webp?v=motai-20261214" alt="" aria-hidden="true" width="160" height="200" loading="lazy" decoding="async">
+      </div>
       <div class="settings-page-tabs" role="tablist" aria-label="设置分类">
         <button id="settings-keys-tab" type="button" role="tab" aria-selected="true" aria-controls="settings-api-keys" data-settings-panel="settings-api-keys">API 密钥</button>
         <button id="settings-pricing-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-pricing" tabindex="-1" data-settings-panel="settings-pricing">模型价格</button>
@@ -228,7 +236,7 @@
           <div class="settings-card">
             <h3>动态效果</h3>
             <label class="settings-check"><input id="settings-enable-effects" type="checkbox">开启特效</label>
-            <p class="form-hint">默认轻量显示；开启后恢复星图自转、粒子流、数字滚动等特效。选择保存在当前浏览器，系统“减少动态”偏好始终优先。</p>
+            <p class="form-hint">开启后播放青瓷玄天星轨仪、彗尾粒子流、看板娘灵韵呼吸、卡片玉光随动与缓存流光等全部视觉特效。也可点顶栏「✦ 特效」随时切换；默认关闭，选择保存在当前浏览器。</p>
             <p class="form-hint">模型娘为社区同人形象。<a href="/assets/personas/CREDITS.md" target="_blank" rel="noopener">素材作者与使用说明</a></p>
           </div>
         </div>
@@ -239,8 +247,9 @@
 
   <dialog id="request-detail-dialog" class="request-detail-dialog" aria-labelledby="request-detail-title">
     <div class="dialog-shell">
-      <div class="dialog-heading">
-        <div><span class="dialog-kicker">REQUEST</span><h2 id="request-detail-title">请求详情</h2><p id="request-detail-subtitle"></p></div>
+      <div class="dialog-heading request-detail-heading">
+        <div><span class="dialog-kicker">REQUEST · 墨台</span><h2 id="request-detail-title">请求详情</h2><p id="request-detail-subtitle"></p></div>
+        <img id="request-detail-art" class="request-detail-art" src="/assets/personas/unknown-portrait.webp?v=fullbody-20261201" alt="" aria-hidden="true" width="96" height="120" decoding="async">
         <button id="close-request-detail" class="icon-button" type="button" aria-label="关闭请求详情" title="关闭">×</button>
       </div>
       <dl id="request-detail-fields" class="request-detail-fields"></dl>
@@ -443,6 +452,19 @@
       <div class="dialog-actions settings-footer settings-wallet-footer"><button id="restore-wallet-auto" class="button button-tertiary" type="button">恢复自动</button><span></span><button id="cancel-channel-settings-wallet" class="button button-secondary" type="button">取消</button><button id="save-channel-settings-wallet" class="button button-primary" type="submit">保存余额设置</button></div>
     </form>
   </template>
+
+  <aside id="motai-companion" class="motai-companion" aria-label="Q 版墨台小伴侣">
+    <div id="motai-companion-bubble" class="motai-companion-bubble" hidden>
+      <p id="motai-companion-text">网关在线，通道顺畅运行中</p>
+      <div class="motai-companion-actions">
+        <button id="motai-companion-jump" class="motai-companion-link" type="button" hidden>查看失败请求 →</button>
+        <button id="motai-companion-hide" class="motai-companion-close" type="button" title="收起为右下角小徽章">收起</button>
+      </div>
+    </div>
+    <button id="motai-companion-trigger" class="motai-companion-trigger" type="button" aria-expanded="false" aria-controls="motai-companion-bubble" title="点击与 Q 版小墨台互动">
+      <img id="motai-companion-img" src="/motai-chibi.webp" alt="Q版墨台" width="88" height="88" decoding="async">
+    </button>
+  </aside>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>

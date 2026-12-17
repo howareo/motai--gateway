@@ -70,6 +70,8 @@ const STATIC_FILES = new Map([
   ['/personas.js', 'personas.js'],
   ['/styles.css', 'styles.css'],
   ['/motai-mark.svg', 'motai-mark.svg'],
+  ['/motai-mascot.webp', 'motai-mascot.webp'],
+  ['/motai-chibi.webp', 'motai-chibi.webp'],
   ['/shared/model-list.js', 'shared/model-list.js'],
   ['/channel-editor/state.js', 'channel-editor/state.js'],
   ['/channel-editor/model-picker.js', 'channel-editor/model-picker.js'],
